@@ -19,6 +19,8 @@ Run `supabase db reset` only against a fresh local instance or one whose data yo
 
 Copy the Supabase URL and publishable key into `.env.local`. Use the privileged server key for `SUPABASE_SERVICE_ROLE_KEY`. Local CLI versions may label these keys `anon` and `service_role`. Set `APP_URL` to the web app’s origin. Hosted Supabase projects with email confirmation enabled should allow `APP_URL/auth/confirm` in their redirect settings. Use the Supabase PKCE confirmation link, or configure the email template to point to `{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}&type=email`. Set the project’s Site URL to the app origin. [Supabase server-side auth](https://supabase.com/docs/guides/auth/server-side/creating-a-client)
 
+Supabase’s built-in email sender only sends confirmation emails to addresses on the project’s team. For an initial hosted test, sign up with your Supabase team email. Set up custom SMTP before opening email-confirmed registration to other users. If registration fails, check the Supabase Auth logs for the error code. [Supabase email delivery](https://supabase.com/docs/guides/auth/auth-smtp)
+
 Set `AI_PROVIDER` to `openai` or `anthropic`, enter the corresponding server key, and set `AI_EXTRACT_MODEL` and `AI_TAILOR_MODEL` to tool-calling models available to your account. A smaller model can handle PDF extraction. Set the optional per-model token rates if you want estimated USD costs recorded alongside usage. You can run discovery and matching without an AI key.
 
 In a second terminal, run the independent worker.

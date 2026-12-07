@@ -1,3 +1,7 @@
+## Git workflow
+
+After making and verifying changes for the user, commit the task’s changes and push the current branch to its upstream. If the user requests a local-only change, keep it local.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know
