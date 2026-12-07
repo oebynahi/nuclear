@@ -1,0 +1,8 @@
+project_id = "internship-studio"
+[db]
+major_version = 15
+[auth]
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000/auth/confirm"]
+[auth.email]
+enable_confirmations = false

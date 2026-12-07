@@ -1,0 +1,137 @@
+import { createHash } from "node:crypto";
+import { convert } from "html-to-text";
+import { z } from "zod";
+import type { Posting } from "./domain";
+
+const boardSchema = z.object({
+  provider: z.enum(["greenhouse", "lever", "ashby"]),
+  slug: z.string().regex(/^[a-z0-9_-]+$/i), company: z.string().trim().min(1).max(150),
+});
+export type Board = z.infer<typeof boardSchema>;
+type Candidate = {
+  external_id: unknown; title: unknown; html: unknown; plain?: unknown; location: unknown;
+  url: unknown; arrangement?: unknown; posted?: unknown; deadline?: unknown; workplace?: unknown;
+};
+export type Discovered = Posting & { external_id: string };
+const record = z.record(z.string(), z.unknown());
+const records = z.array(record);
+const get = (value: unknown, key: string) => record.safeParse(value).data?.[key];
+const str = (value: unknown) => typeof value === "string" ? value.trim() : "";
+export const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+const plainText = (html: string) => {
+  let source = html;
+  if (/&lt;\/?[a-z]/i.test(source)) source = convert(source, { wordwrap: false });
+  return convert(source, { wordwrap: false, selectors: [{ selector: "a", options: { ignoreHref: true } }] });
+};
+const dateValue = (value: unknown) => {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+export function canonicalUrl(raw: string) {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    url.hash = "";
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(utm_|gh_src$|lever-source$|source$)/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    url.pathname = url.pathname.replace(/\/$/, "") || "/";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function qualifications(description: string) {
+  const required: string[] = [];
+  const preferred: string[] = [];
+  let section: string[] | undefined;
+  for (const line of description.split("\n").map(value => value.replace(/^\s*[*•-]\s*/, "").trim()).filter(Boolean)) {
+    if (/^(?:minimum |basic |required )?(?:requirements|qualifications)(?:\s*:?$)|^(?:what (?:you.ll|you will) (?:need|bring)|who you are)\s*:?$/i.test(line)) {
+      section = required;
+    } else if (/^(?:preferred (?:qualifications|skills|requirements)|nice to have|bonus(?: points)?)\s*:?$/i.test(line)) {
+      section = preferred;
+    } else if (/^(?:responsibilities|what you.ll do|benefits|about (?:us|the role)|compensation|how to apply|equal opportunity)\s*:?$/i.test(line)) {
+      section = undefined;
+    } else if (section && section.length < 15) {
+      section.push(line.slice(0, 380));
+    }
+  }
+  return { required, preferred };
+}
+
+function normalize(row: Candidate, company: string): Discovered | null {
+  const external_id = typeof row.external_id === "number" ? String(row.external_id) : str(row.external_id);
+  const title = str(row.title).slice(0, 250);
+  const canonical_url = canonicalUrl(str(row.url));
+  if (!external_id || !canonical_url || !/\b(?:interns?|internships?|co[ -]?op|placement student)\b/i.test(`${title} ${str(row.workplace)}`)) return null;
+  const description = (str(row.plain) || plainText(str(row.html).slice(0, 120_000))).replace(/\r/g, "").trim().slice(0, 26_000);
+  if (!description) return null;
+  const location = str(row.location).slice(0, 300) || "Location unspecified";
+  const workplace = `${str(row.arrangement)} ${location}`;
+  const arrangement = /\bhybrid\b/i.test(workplace) ? "hybrid" : /\bremote\b/i.test(workplace) ? "remote" :
+    /\bon[ -]?site\b|\bin[ -]person\b/i.test(workplace) ? "on-site" : "unknown";
+  const deadlineText = description.match(/(?:application deadline|applications close|apply by)\s*[:–-]?\s*(\d{4}-\d{2}-\d{2}|[A-Z][a-z]{2,8} \d{1,2},? \d{4})/i)?.[1];
+  const data = {
+    canonical_url, company, title, description, ...qualifications(description), location, arrangement,
+    posted_at: dateValue(row.posted), deadline: dateValue(row.deadline ?? deadlineText)?.slice(0, 10) ?? null,
+  };
+  return { external_id, ...data, content_hash: hash(data) };
+}
+
+const providers: Record<Board["provider"], { url: (slug: string) => string; parse: (value: unknown) => Candidate[] }> = {
+  greenhouse: {
+    url: slug => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`,
+    parse: raw => records.parse(get(raw, "jobs")).map(row => ({
+      external_id: row.id, title: row.title, html: row.content, location: get(row.location, "name"),
+      url: row.absolute_url, posted: row.first_published,
+    })),
+  },
+  lever: {
+    url: slug => `https://api.lever.co/v0/postings/${slug}?mode=json`,
+    parse: raw => records.parse(raw).map(row => ({
+      external_id: row.id, title: row.text, html: row.description,
+      plain: [row.descriptionPlain, ...(records.safeParse(row.lists).data ?? []).map(item => `${str(item.text)}\n${plainText(str(item.content))}`), row.additionalPlain].map(str).filter(Boolean).join("\n\n"),
+      location: get(row.categories, "location"), workplace: get(row.categories, "commitment"),
+      url: row.applyUrl ?? row.hostedUrl, arrangement: row.workplaceType, posted: row.createdAt,
+    })),
+  },
+  ashby: {
+    url: slug => `https://api.ashbyhq.com/posting-api/job-board/${slug}`,
+    parse: raw => records.parse(get(raw, "jobs")).filter(row => row.isListed !== false).map(row => ({
+      external_id: row.id ?? row.jobUrl, title: row.title, html: row.descriptionHtml, plain: row.descriptionPlain,
+      location: row.location, workplace: row.employmentType, url: row.applyUrl ?? row.jobUrl,
+      arrangement: row.workplaceType ?? (row.isRemote ? "remote" : undefined), posted: row.publishedAt,
+    })),
+  },
+};
+
+export function boardsFromEnv() {
+  const boards = z.array(boardSchema).max(100).parse(JSON.parse(process.env.JOB_BOARDS ?? "[]"));
+  return [...new Map(boards.map(board => [boardKey(board), board])).values()];
+}
+export const boardKey = (board: Board) => `${board.provider}:${board.slug.toLowerCase()}`;
+export class BoardError extends Error {
+  constructor(public status: number, public retryAfter: number) { super(`Board returned HTTP ${status}`); }
+}
+
+export async function discover(board: Board, request = fetch) {
+  const provider = providers[board.provider];
+  const response = await request(provider.url(board.slug), {
+    headers: { Accept: "application/json", "User-Agent": "InternshipStudio/1.0 (public job discovery)" },
+    signal: AbortSignal.timeout(20_000), redirect: "error",
+  });
+  if (!response.ok) {
+    const retry = response.headers.get("retry-after");
+    const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry ?? "") - Date.now()) / 1000;
+    throw new BoardError(response.status, Number.isFinite(seconds) ? Math.max(0, seconds) : 0);
+  }
+  const candidates = provider.parse(await response.json());
+  if (candidates.length && !candidates.some(candidate => str(candidate.title) && candidate.external_id)) {
+    throw new Error("Board response contains no recognizable postings.");
+  }
+  return candidates.map(row => normalize(row, board.company)).filter((job): job is Discovered => job !== null);
+}
