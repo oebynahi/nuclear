@@ -3,7 +3,7 @@ import test from "node:test";
 import { PDFParse } from "pdf-parse";
 import { editResume, materializeResume } from "../lib/resume";
 import { renderPdf } from "../lib/pdf";
-import { canonicalUrl, discover, BoardError } from "../lib/providers";
+import { boardsFromEnv, canonicalUrl, discover, BoardError } from "../lib/providers";
 import { matchPosting, qualifies } from "../lib/matching";
 import { demoJobs, demoProfile } from "../lib/demo";
 import { isClosed, type Posting } from "../lib/domain";
@@ -150,4 +150,51 @@ test("AI adapters validate structured outputs and enforce quota before provider 
   const imported = await extractResume(fake(2), "user", "Jamie Parker\nSkills: TypeScript");
   assert.equal(imported.identity.email, "");
   assert.deepEqual(imported.entries, [{ kind: "skills", content: "TypeScript" }]);
+});
+
+test("Canadian location preferences favor local postings and account for city and province variants", () => {
+  const profile = {
+    ...demoProfile, preferences: { ...demoProfile.preferences, locations: ["Canada", "Alberta", "Ontario"] },
+  };
+  const job = { ...demoJobs[0] };
+  const ontario = matchPosting(profile, { ...job, location: "Toronto, ON" });
+  const alberta = matchPosting(profile, { ...job, location: "Edmonton" });
+  const widerCanada = matchPosting(profile, { ...job, location: "Montréal, QC" });
+  const mixed = matchPosting(profile, { ...job, location: "Austin, TX; Calgary, AB" });
+  const foreignRemote = matchPosting(profile, { ...job, arrangement: "remote", location: "Remote (United States)" });
+  const ambiguousRemote = matchPosting(profile, { ...job, arrangement: "remote", location: "Remote" });
+  const restrictedRemote = matchPosting(profile, { ...job, arrangement: "remote", location: "Remote, anywhere in the United States" });
+  const canadaRemote = matchPosting(profile, { ...job, arrangement: "remote", location: "Remote (Canada)" });
+  const california = matchPosting(profile, { ...job, location: "Ontario, CA" });
+  assert.equal(ontario.score, alberta.score);
+  assert.equal(mixed.score, alberta.score);
+  assert.ok(ontario.score > widerCanada.score);
+  assert.ok(widerCanada.score > foreignRemote.score);
+  assert.equal(foreignRemote.score, ambiguousRemote.score);
+  assert.equal(foreignRemote.score, restrictedRemote.score);
+  assert.equal(widerCanada.score, canadaRemote.score);
+  assert.equal(foreignRemote.score, california.score);
+  assert.equal(foreignRemote.score, matchPosting(profile, { ...job, location: "Vancouver, WA" }).score);
+  assert.ok(ontario.explanation.includes("The listed location matches your preferences."));
+});
+
+test("multi-location employer boards retain Canadian secondary locations", async () => {
+  const board = await discover({ provider: "ashby", slug: "sample", company: "Sample" }, async () => Response.json({
+    jobs: [{ title: "Engineering Intern", descriptionPlain: "Build products.", jobUrl: "https://jobs.ashbyhq.com/sample/intern",
+      location: "United States", secondaryLocations: [{ location: "Toronto, Ontario" }] }],
+  }));
+  assert.equal(board[0].location, "United States; Toronto, Ontario");
+});
+
+test("Canada preset adds regional boards once and preserves custom board configuration", () => {
+  assert.deepEqual(boardsFromEnv({ JOB_BOARDS: "" }), []);
+  const configured = boardsFromEnv({
+    JOB_BOARD_PRESET: "canada",
+    JOB_BOARDS: JSON.stringify([{ provider: "greenhouse", slug: "orennia", company: "Custom label" },
+      { provider: "greenhouse", slug: "stripe", company: "Stripe" }]),
+  });
+  assert.ok(configured.some(board => board.slug === "englishcanada"));
+  assert.ok(configured.some(board => board.slug === "rivianvw.tech"));
+  assert.ok(configured.some(board => board.slug === "stripe"));
+  assert.deepEqual(configured.filter(board => board.slug === "orennia").map(board => board.company), ["Custom label"]);
 });

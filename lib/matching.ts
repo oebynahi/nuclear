@@ -1,4 +1,5 @@
 import type { Match, Posting, Profile } from "./domain";
+import { preferredLocationScore } from "./location";
 
 const words = (value: string) => value.toLowerCase().match(/[a-z][a-z0-9+#.]*/g)?.map(word => word.replace(/\.$/, "")) ?? [];
 const common = new Set(["and","for","the","are","with","from","using","have","will","you","our","intern","internship","internships","work","team","working","role","year","years","skills","strong","including","experience","knowledge","ability","preferred","required","degree","bachelor","masters","student","currently","enrolled","must","related","field","understanding","excellent","familiarity"]);
@@ -24,7 +25,7 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   const titleTerms = new Set(meaningful(job.title));
   const roles = prefs.roles.filter(role => intersect(meaningful(role), titleTerms).length);
   const industries = prefs.industries.filter(industry => contains(context, industry));
-  const location = prefs.locations.some(place => contains(job.location, place));
+  const location = preferredLocationScore(job.location, job.arrangement, prefs.locations);
   const arrangement = prefs.arrangement === "any" || job.arrangement === prefs.arrangement;
   const explanation: string[] = [];
   if (skills.length) explanation.push(`Relevant skills include ${skills.slice(0, 5).join(", ")}.`);
@@ -33,7 +34,8 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   if (education.length) explanation.push(`Education overlaps on ${education.slice(0, 3).join(", ")}.`);
   if (roles.length) explanation.push(`The title aligns with ${roles.slice(0, 3).join(", ")}.`);
   if (industries.length) explanation.push(`The description mentions ${industries.slice(0, 3).join(", ")}.`);
-  if (location || (arrangement && prefs.arrangement !== "any")) explanation.push("The location or work arrangement matches your preferences.");
+  if (location) explanation.push("The listed location matches your preferences.");
+  if (arrangement && prefs.arrangement !== "any") explanation.push("The work arrangement matches your preferences.");
 
   const conflicts: string[] = [];
   const gaps: string[] = [];
@@ -72,10 +74,10 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   gaps.push(...job.preferred.filter(unsupported).slice(0, 2).map(line => `Preferred qualification to review: ${line}`));
 
   const score = Math.round(
-    30 * ratio(skills.length, 3) + 15 * ratio(experience.length, 4) + 15 * ratio(projects.length, 4) +
+    (prefs.locations.length ? 25 : 30) * ratio(skills.length, 3) + 15 * ratio(experience.length, 4) + 15 * ratio(projects.length, 4) +
     10 * ratio(education.length, 2) + 15 * (prefs.roles.length ? Number(Boolean(roles.length)) : 0.5) +
     5 * (prefs.industries.length ? Number(Boolean(industries.length)) : 0.5) +
-    5 * (prefs.locations.length ? Number(location || job.arrangement === "remote") : 0.5) + 5 * Number(arrangement),
+    (prefs.locations.length ? 10 * location : 2.5) + 5 * Number(arrangement),
   );
   return { score, explanation: explanation.length ? explanation : ["The profile has limited documented overlap with this posting."], conflicts, gaps };
 }

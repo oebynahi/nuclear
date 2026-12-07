@@ -5,7 +5,7 @@ import type { Posting } from "./domain";
 
 const boardSchema = z.object({
   provider: z.enum(["greenhouse", "lever", "ashby"]),
-  slug: z.string().regex(/^[a-z0-9_-]+$/i), company: z.string().trim().min(1).max(150),
+  slug: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i), company: z.string().trim().min(1).max(150),
 });
 export type Board = z.infer<typeof boardSchema>;
 type Candidate = {
@@ -17,6 +17,8 @@ const record = z.record(z.string(), z.unknown());
 const records = z.array(record);
 const get = (value: unknown, key: string) => record.safeParse(value).data?.[key];
 const str = (value: unknown) => typeof value === "string" ? value.trim() : "";
+const items = (value: unknown) => Array.isArray(value) ? value : [];
+const locations = (values: unknown[]) => [...new Set(values.map(str).filter(Boolean))].join("; ");
 export const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const plainText = (html: string) => {
   let source = html;
@@ -95,7 +97,7 @@ const providers: Record<Board["provider"], { url: (slug: string) => string; pars
     parse: raw => records.parse(raw).map(row => ({
       external_id: row.id, title: row.text, html: row.description,
       plain: [row.descriptionPlain, ...(records.safeParse(row.lists).data ?? []).map(item => `${str(item.text)}\n${plainText(str(item.content))}`), row.additionalPlain].map(str).filter(Boolean).join("\n\n"),
-      location: get(row.categories, "location"), workplace: get(row.categories, "commitment"),
+      location: locations([get(row.categories, "location"), ...items(get(row.categories, "allLocations"))]), workplace: get(row.categories, "commitment"),
       url: row.applyUrl ?? row.hostedUrl, arrangement: row.workplaceType, posted: row.createdAt,
     })),
   },
@@ -103,14 +105,29 @@ const providers: Record<Board["provider"], { url: (slug: string) => string; pars
     url: slug => `https://api.ashbyhq.com/posting-api/job-board/${slug}`,
     parse: raw => records.parse(get(raw, "jobs")).filter(row => row.isListed !== false).map(row => ({
       external_id: row.id ?? row.jobUrl, title: row.title, html: row.descriptionHtml, plain: row.descriptionPlain,
-      location: row.location, workplace: row.employmentType, url: row.applyUrl ?? row.jobUrl,
+      location: locations([row.location, ...items(row.secondaryLocations).map(value => get(value, "location"))]), workplace: row.employmentType, url: row.applyUrl ?? row.jobUrl,
       arrangement: row.workplaceType ?? (row.isRemote ? "remote" : undefined), posted: row.publishedAt,
     })),
   },
 };
 
-export function boardsFromEnv() {
-  const boards = z.array(boardSchema).max(100).parse(JSON.parse(process.env.JOB_BOARDS ?? "[]"));
+const canadaBoards: Board[] = [
+  { provider: "greenhouse", slug: "orennia", company: "Orennia" },
+  { provider: "greenhouse", slug: "englishcanada", company: "LAPORTE" },
+  { provider: "lever", slug: "ethree", company: "Energy and Environmental Economics" },
+  { provider: "greenhouse", slug: "doordashcanada", company: "DoorDash Canada" },
+  { provider: "greenhouse", slug: "tenstorrentuniversity", company: "Tenstorrent" },
+  { provider: "lever", slug: "shyftlabs", company: "ShyftLabs" },
+  { provider: "ashby", slug: "steel", company: "Steel" },
+  { provider: "ashby", slug: "rivianvw.tech", company: "Rivian and Volkswagen Group Technologies" },
+  { provider: "ashby", slug: "wealthsimple", company: "Wealthsimple" },
+  { provider: "ashby", slug: "1password", company: "1Password" },
+];
+
+export function boardsFromEnv(config: Readonly<Record<string, string | undefined>> = process.env) {
+  const preset = z.literal("canada").optional().parse(config.JOB_BOARD_PRESET?.trim() || undefined);
+  const customBoards = z.array(boardSchema).max(100).parse(JSON.parse(config.JOB_BOARDS?.trim() || "[]"));
+  const boards = preset === "canada" ? [...canadaBoards, ...customBoards] : customBoards;
   return [...new Map(boards.map(board => [boardKey(board), board])).values()];
 }
 export const boardKey = (board: Board) => `${board.provider}:${board.slug.toLowerCase()}`;

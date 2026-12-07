@@ -9,6 +9,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { sections, type Opportunity, type Profile, type Resume } from "../../lib/domain";
 import { editResume } from "../../lib/resume";
+import { preferredLocationScore } from "../../lib/location";
 import { clearNotifications, requestResume, saveResume, setStatus, signOut } from "./actions";
 import { ProfileForm } from "./profile";
 
@@ -62,7 +63,7 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
 }) {
   const router = useRouter();
   const [view, setView] = useState<View>(onboarding ? "profile" : "overview");
-  const [tab, setTab] = useState("All matches");
+  const [selectedTab, setTab] = useState<string>();
   const [sort, setSort] = useState("score");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState(false);
@@ -77,6 +78,15 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
   const [pending, transition] = useTransition();
   const jobs = demo ? demoJobs : initialJobs;
   const currentProfile = demo ? demoProfile : profile;
+  const locations = currentProfile.preferences.locations;
+  const locationTab = "Preferred locations";
+  const matchView = view === "overview" || view === "opportunities";
+  const availableTabs = matchView ? [
+    ...(locations.length ? [locationTab] : []), "All matches", "High match", "Resume ready",
+    ...(view === "opportunities" ? ["New this week", "Dismissed"] : []),
+  ] : [names[view]];
+  const defaultTab = matchView ? (locations.length && !demo ? locationTab : "All matches") : names[view];
+  const tab = selectedTab && availableTabs.includes(selectedTab) ? selectedTab : defaultTab;
   const activeJob = jobs.find(job => job.id === selection);
   const unread = demo && demoRead ? 0 : notices.filter(notice => !notice.read_at).length;
   const firstName = currentProfile.identity.full_name.split(/\s+/)[0];
@@ -96,7 +106,7 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
   }, [demo, router]);
 
   function navigate(next: View) {
-    setView(next); setTab("All matches"); setQuery(""); setSearch(false); setDrawer(false); setMessage("");
+    setView(next); setTab(undefined); setQuery(""); setSearch(false); setDrawer(false); setMessage("");
   }
   function theme() {
     const next = !dark;
@@ -124,7 +134,7 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
   const high = openJobs.filter(job => job.score >= 85 && !job.conflicts.length);
   const saved = jobs.filter(job => job.status === "saved");
   const stats = [
-    { label: "Open matches", value: openJobs.length, note: "In your review queue", Icon: Compass, color: "mint", action: () => navigate("opportunities") },
+    { label: "Open matches", value: openJobs.length, note: "In your review queue", Icon: Compass, color: "mint", action: () => { navigate("opportunities"); setTab("All matches"); } },
     { label: "Resumes ready", value: ready.length, note: "Ready for your review", Icon: FileText, color: "lilac", action: () => navigate("resumes") },
     { label: "High matches", value: high.length, note: "Match scores of 85% and up", Icon: Gauge, color: "peach", action: () => { navigate("opportunities"); setTab("High match"); } },
     { label: "Saved", value: saved.length, note: "Set aside for later", Icon: Bookmark, color: "sky", action: () => navigate("saved") },
@@ -135,7 +145,8 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
   const recentCutoff = clock - 7 * 86_400_000;
   const filtered = candidates.filter(job => (!query || `${job.title} ${job.company} ${job.location}`.toLowerCase().includes(query.toLowerCase())) &&
     (tab !== "High match" || job.score >= 85 && !job.conflicts.length) && (tab !== "Resume ready" || job.version) &&
-    (tab !== "New this week" || Date.parse(job.discovered_at) >= recentCutoff))
+    (tab !== "New this week" || Date.parse(job.discovered_at) >= recentCutoff) &&
+    (tab !== locationTab || preferredLocationScore(job.location, job.arrangement, locations) > 0))
     .sort((left, right) => view === "applied" ? (right.statusUpdatedAt ?? "").localeCompare(left.statusUpdatedAt ?? "") :
       sort === "recent" ? right.discovered_at.localeCompare(left.discovered_at) : right.score - left.score);
   const displayJobs = view === "overview" ? filtered.slice(0, 6) : filtered;
@@ -200,12 +211,12 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
             <section className="opportunities">
               {view === "overview" && <div className="section-heading"><div><h2>Matched opportunities</h2>
                 <p>Internships ranked against your profile.</p></div>
-                <button className="text-button view-all" onClick={() => navigate("opportunities")}>View all <ArrowRight size={15} /></button>
+                <button className="text-button view-all" onClick={() => { navigate("opportunities"); setTab("All matches"); }}>View all <ArrowRight size={15} /></button>
               </div>}
               <div className="panel jobs-panel">
                 <div className="job-toolbar">
-                  <div className="tabs">{(view === "overview" || view === "opportunities" ? ["All matches", "High match", "Resume ready", ...(view === "opportunities" ? ["New this week", "Dismissed"] : [])] : [names[view]]).map(item =>
-                    <button className={tab === item || item === names[view] ? "selected" : ""} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>
+                  <div className="tabs">{availableTabs.map(item =>
+                    <button className={tab === item ? "selected" : ""} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>
                   <div className="job-tools">
                     <button className="icon-button search-button" aria-label="Search opportunities" aria-expanded={search} onClick={() => { setSearch(!search); if (search) setQuery(""); }}><Search size={17} /></button>
                     {view !== "applied" && <label className="sort-select"><select aria-label="Sort opportunities" value={sort} onChange={event => setSort(event.target.value)}><option value="score">Best match</option><option value="recent">Newest first</option></select><ChevronDown size={13} /></label>}
@@ -224,7 +235,11 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
                     <button className={`icon-button row-save ${job.status === "saved" ? "is-saved" : ""}`} aria-label={job.status === "saved" ? "Remove saved opportunity" : "Save opportunity"}
                       disabled={pending || job.status === "applied" || job.status === "dismissed"} onClick={() => updateStatus(job.id, job.status === "saved" ? "review" : "saved")}><Bookmark size={17} /></button>
                   </article>)}
-                </div> : <div className="empty"><Compass size={26} /><h3>{query ? "No matching results" : "No opportunities here yet"}</h3><p>{query ? "Try another role, company, or location." : view === "overview" ? "Matches will appear here after Scout checks your profile against the configured career boards." : "Opportunities will appear here as soon as they meet this filter."}</p></div>}
+                </div> : <div className="empty"><Compass size={26} />
+                  <h3>{query ? "No matching results" : tab === locationTab ? "No listings in your preferred locations yet" : "No opportunities here yet"}</h3>
+                  <p>{query ? "Try another role, company, or location." : tab === locationTab ? "Scout will show listings here when a configured career board posts a matching location." : "Opportunities will appear here as soon as they meet this filter."}</p>
+                  {tab === locationTab && <button className="text-button" onClick={() => { setQuery(""); setTab("All matches"); }}>Browse all matches</button>}
+                </div>}
               </div>
             </section>
             {view === "overview" && <aside className="feed">
