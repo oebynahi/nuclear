@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admin, unwrap } from "../../lib/database";
 import { authenticated } from "../../lib/session";
-import { aiConfigured, extractResume, tailor } from "../../lib/ai";
+import { aiConfigured, extractResume, tailor, tailoringFailure } from "../../lib/ai";
 import { isClosed, profileSchema, resumeSchema, type Posting } from "../../lib/domain";
 import { editResume } from "../../lib/resume";
 import { prepareResumeTemplate, ResumeTemplateInputError } from "../../lib/resume-template";
@@ -123,18 +123,22 @@ export async function requestResume(jobId: string) {
     const key = resumeGenerationKey(profile, posting, original);
     const claim = await claimResume(database, { user: user.id, job }, key, unwrap(existing));
     if (!claim) return { error: "A resume is already being generated. Check this opportunity again in a moment." };
+    let stage = "prepare";
     try {
       const document = await tailor(database, user.id, profile, posting, original);
+      stage = "publish";
       if (!await publishResume(database, claim, profileRow.revision, document, posting.company)) {
         throw new Error("Could not publish this resume");
       }
       refresh();
       return { ok: true, message: "Your resume review is ready." };
-    } catch {
+    } catch (error) {
+      const message = tailoringFailure(error);
+      console.error("resume_tailoring_failed", { stage, message });
       await database.from("generated_resumes").update({ status: "failed", updated_at: new Date().toISOString() })
         .eq("user_id", user.id).eq("job_id", job).eq("fingerprint", key).eq("updated_at", claim.updatedAt);
       refresh();
-      return { error: "Tailoring failed. Check your AI configuration and daily generation limit, then try again." };
+      return { error: message };
     }
   }
 

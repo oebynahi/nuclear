@@ -5,7 +5,7 @@ import { admin, env, intEnv, pages, unwrap } from "./database";
 import { isClosed, profileSchema, type Posting } from "./domain";
 import { BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers";
 import { matchPosting, qualifies } from "./matching";
-import { aiConfigured, QuotaError, tailor } from "./ai";
+import { aiConfigured, QuotaError, tailor, tailoringFailure } from "./ai";
 import { profileWithResumeEvidence } from "./resume";
 import { claimResume, generationInProgress, publishResume, resumeGenerationKey } from "./resume-generation";
 
@@ -200,7 +200,8 @@ async function processCandidates() {
         } catch (error) {
           const quota = error instanceof QuotaError;
           status = quota ? "deferred" : "failed";
-          detail = quota ? "The daily generation limit was reached." : "Resume generation or validation failed. The worker will retry.";
+          detail = tailoringFailure(error);
+          if (!quota) report("resume_tailoring_failed", { message: detail });
           unwrap(await db.from("generated_resumes").update({
             status: quota ? "queued" : "failed",
             ...(current?.requested ? { requested: true } : {}),
