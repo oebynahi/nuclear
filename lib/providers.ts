@@ -1,10 +1,11 @@
+import { workdayRows } from "./workday";
 import { createHash } from "node:crypto";
 import { convert } from "html-to-text";
 import { z } from "zod";
 import type { Posting } from "./domain";
 
 const boardSchema = z.object({
-  provider: z.enum(["greenhouse", "lever", "ashby"]),
+  provider: z.enum(["greenhouse", "lever", "ashby", "smartrecruiters", "workday"]),
   slug: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i), company: z.string().trim().min(1).max(150),
 });
 export type Board = z.infer<typeof boardSchema>;
@@ -84,7 +85,16 @@ function normalize(row: Candidate, company: string): Discovered | null {
   return { external_id, ...data, content_hash: hash(data) };
 }
 
-const providers: Record<Board["provider"], { url: (slug: string) => string; parse: (value: unknown) => Candidate[] }> = {
+const providers: Record<Exclude<Board["provider"], "workday">, { url: (slug: string) => string; parse: (value: unknown) => Candidate[] }> = {
+  smartrecruiters: {
+    url: slug => `https://api.smartrecruiters.com/v1/companies/${slug}/postings`,
+    parse: raw => records.parse(get(raw, "content")).map(row => ({
+      external_id: row.id, title: row.name, html: Object.values(record.parse(get(row.jobAd, "sections") ?? {}))
+        .map(section => str(get(section, "text"))).join("<br>"),
+      location: locations(["city", "region", "country"].map(key => get(row.location, key))),
+      url: row.applyUrl ?? row.postingUrl, posted: row.releasedDate, workplace: get(row.typeOfEmployment, "label"),
+    })),
+  },
   greenhouse: {
     url: slug => `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs?content=true`,
     parse: raw => records.parse(get(raw, "jobs")).map(row => ({
@@ -112,6 +122,7 @@ const providers: Record<Board["provider"], { url: (slug: string) => string; pars
 };
 
 const canadaBoards: Board[] = [
+  { provider: "smartrecruiters", slug: "Ubisoft2", company: "Ubisoft" },
   { provider: "greenhouse", slug: "orennia", company: "Orennia" },
   { provider: "greenhouse", slug: "englishcanada", company: "LAPORTE" },
   { provider: "lever", slug: "ethree", company: "Energy and Environmental Economics" },
@@ -136,6 +147,7 @@ export class BoardError extends Error {
 }
 
 export async function discover(board: Board, request = fetch) {
+  if (board.provider === "workday") return (await workdayRows(board.slug, request)).map(row => normalize(row, board.company)).filter((job): job is Discovered => job !== null);
   const provider = providers[board.provider];
   const response = await request(provider.url(board.slug), {
     headers: { Accept: "application/json", "User-Agent": "InternshipStudio/1.0 (public job discovery)" },
@@ -146,7 +158,29 @@ export async function discover(board: Board, request = fetch) {
     const seconds = retry && /^\d+$/.test(retry) ? Number(retry) : (Date.parse(retry ?? "") - Date.now()) / 1000;
     throw new BoardError(response.status, Number.isFinite(seconds) ? Math.max(0, seconds) : 0);
   }
-  const candidates = provider.parse(await response.json());
+  let payload = await response.json();
+  if (board.provider === "smartrecruiters") {
+    const details = [];
+    for (let offset = 0; ; ) {
+      const rows = records.parse(get(payload, "content"));
+      for (const row of rows.filter(row => /intern|co[ -]?op|placement student/i.test(str(row.name)))) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const target = await request(`${provider.url(board.slug)}/${encodeURIComponent(str(row.id))}`,
+          { redirect: "error", signal: AbortSignal.timeout(10000) });
+        if (target.status === 404 || target.status === 410) continue;
+        if (!target.ok) throw new BoardError(target.status, 60);
+        details.push(await target.json());
+      }
+      offset += rows.length;
+      if (!rows.length || offset >= z.number().nonnegative().parse(get(payload, "totalFound"))) break;
+      if (offset >= 10000) throw new Error("Board exceeds pagination limit");
+      const next = await request(`${provider.url(board.slug)}?offset=${offset}`, { redirect: "error", signal: AbortSignal.timeout(10000) });
+      if (!next.ok) throw new BoardError(next.status, 60);
+      payload = await next.json();
+    }
+    payload = { content: details };
+  }
+  const candidates = provider.parse(payload);
   if (candidates.length && !candidates.some(candidate => str(candidate.title) && candidate.external_id)) {
     throw new Error("Board response contains no recognizable postings.");
   }

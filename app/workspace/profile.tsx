@@ -85,7 +85,7 @@ export function ProfileForm({ profile, template, templateError, onboarding, demo
       try {
         const templateId = pendingTemplate === undefined ? undefined : pendingTemplate?.id ?? null;
         const result = demo ? { ok: true } : await saveProfile(next, templateId);
-        if (result.error) setFeedback(result.error);
+        if ("error" in result && result.error) setFeedback(result.error);
         else {
           onSaved(next);
           if (templateId !== undefined) setPendingTemplate(undefined);
@@ -112,6 +112,7 @@ export function ProfileForm({ profile, template, templateError, onboarding, demo
           <label>Work arrangement<select value={draft.preferences.arrangement} onChange={event => update("arrangement", event.target.value as Profile["preferences"]["arrangement"])}>
             <option value="any">Any arrangement</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option>
           </select></label>
+          <label>Preferred internship term<input placeholder="Summer 2027" maxLength={60} value={draft.preferences.term ?? ""} onChange={event => update("term", event.target.value)} /></label>
           <label>Available from<input type="date" value={draft.preferences.availability ?? ""} onChange={event => update("availability", event.target.value || null)} /></label>
           <label>Student enrollment<select value={draft.preferences.enrollment} onChange={event => update("enrollment", event.target.value as Profile["preferences"]["enrollment"])}>
             <option value="unknown">Unspecified</option><option value="enrolled">Currently enrolled</option><option value="not_enrolled">Not currently enrolled</option>

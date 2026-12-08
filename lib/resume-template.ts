@@ -1,4 +1,5 @@
 import { EncryptedPDFError, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from "pdf-lib";
+import { prioritizePdfSkills } from "./inline-skills";
 import type { Resume } from "./domain";
 
 const pageLimit = 10;
@@ -136,6 +137,7 @@ type StoredPdf = { bytes: Uint8Array; blankRatio: number; leftMargin: number };
 const headings = { experience: "Relevant experience", skills: "Relevant skills" } as const;
 
 export async function renderTemplateResume(resume: Resume, template: StoredPdf) {
+  if (resume.template?.priority) return prioritizePdfSkills(template.bytes, resume.template.priority, resume.sections.flatMap(section => section.kind === "skills" ? [`Skills: ${section.items.map(item => item.text).join(", ")}`] : section.items.map(item => item.text)), template.blankRatio);
   if (!resume.sections.length) return template.bytes;
   const document = await PDFDocument.load(template.bytes);
   const lastPage = document.getPage(document.getPageCount() - 1);

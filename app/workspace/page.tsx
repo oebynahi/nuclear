@@ -11,7 +11,7 @@ export default async function Dashboard() {
     db.from("profiles").select("full_name,email,phone,location,links").eq("user_id", user.id).maybeSingle(),
     db.from("job_preferences").select("*").eq("user_id", user.id).maybeSingle(),
     db.from("profile_entries").select("kind,position,content").eq("user_id", user.id).order("position"),
-    pages((from, to) => db.from("job_matches").select("*,job_postings(*,job_sources(misses))").eq("user_id", user.id).order("job_id").range(from, to)),
+    pages((from, to) => db.from("job_matches").select("*,job_postings(*,job_sources(source,misses,last_verified_at,verified_url))").eq("user_id", user.id).order("job_id").range(from, to)),
     pages((from, to) => db.from("application_statuses").select("*").eq("user_id", user.id).order("job_id").range(from, to)),
     pages((from, to) => db.from("generated_resumes").select("job_id,status").eq("user_id", user.id).order("job_id").range(from, to)),
     pages((from, to) => db.from("latest_resume_versions").select("job_id,id,payload").eq("user_id", user.id).order("job_id").range(from, to)),
@@ -32,13 +32,14 @@ export default async function Dashboard() {
   const resumeIndex = new Map(resumes.map(row => [row.job_id, row.status]));
   const versionIndex = new Map(versions.map(row => [row.job_id, row]));
   const jobs: Opportunity[] = matches.flatMap(match => {
-    const job = match.job_postings as Posting & { id: string; job_sources: { misses: number }[]; discovered_at: string };
+    const job = match.job_postings as Posting & { id: string; job_sources: { source: string; misses: number; verified_url: string | null; last_verified_at: string | null }[]; discovered_at: string };
     if (!job) return [];
     const version = versionIndex.get(job.id);
     const status = statusIndex.get(job.id);
     const payload = resumeSchema.safeParse(version?.payload);
-    return [{
-      ...job, score: match.score, explanation: match.explanation, conflicts: match.conflicts, gaps: match.gaps,
+    const latest = job.job_sources.filter(row => !row.misses && row.last_verified_at).sort((a,b) => b.last_verified_at!.localeCompare(a.last_verified_at!))[0];
+    return [{ sourceLabel: latest?.source.split(":")[0], verifiedAt: latest?.last_verified_at ?? undefined,
+      ...job, canonical_url: latest?.verified_url ?? job.canonical_url, score: match.score, explanation: match.explanation, conflicts: match.conflicts, gaps: match.gaps,
       closed: isClosed(job.deadline, job.job_sources),
       status: status?.status ?? "review", statusUpdatedAt: status?.updated_at, resumeStatus: resumeIndex.get(job.id) ?? null,
       version: version && payload.success ? { id: version.id, payload: payload.data } : undefined,

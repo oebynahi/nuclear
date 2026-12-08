@@ -39,7 +39,7 @@ const age = (value: string, clock: number) => {
 const arrangementName = (value: string) => ({ remote: "Remote", hybrid: "Hybrid", "on-site": "On-site" })[value] ?? "";
 const statusLabel = (job: Opportunity) => {
   if (job.closed) return "Closed";
-  if (job.resumeStatus === "ready") return "Resume ready";
+  if (job.resumeStatus === "ready") return job.version?.payload.template?.changed === false ? "Original PDF" : "Resume ready";
   if (job.resumeStatus === "generating") return "In progress";
   if (job.resumeStatus === "queued") return "Queued";
   if (job.resumeStatus === "failed") return "Retry pending";
@@ -67,7 +67,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
   const router = useRouter();
   const [view, setView] = useState<View>(onboarding ? "profile" : "overview");
   const [selectedTab, setTab] = useState<string>();
-  const [sort, setSort] = useState("score");
+  const [sort, setSort] = useState("recent");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -308,9 +308,10 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
         <button className={mode !== "job" ? "selected" : ""} onClick={() => setMode("resume")}>Tailored resume</button></div>
       {(feedback || statusFeedback) && <p role="status" className="feedback">{feedback || statusFeedback}</p>}
       {mode === "job" ? <>
+        {job.verifiedAt && <p>Employer board · {job.sourceLabel} · Last checked {new Date(job.verifiedAt).toLocaleString()}</p>}
         <section className="match-detail"><h3><Sparkles size={17} /> Why you matched</h3><ul>{job.explanation.map(text => <li key={text}>{text}</li>)}</ul></section>
         {job.conflicts.length > 0 && <section><h3>Eligibility conflicts</h3><ul>{job.conflicts.map(text => <li key={text}>{text}</li>)}</ul></section>}
-        {job.gaps.length > 0 && <section><h3>Qualifications to verify</h3><ul>{job.gaps.map(text => <li key={text}>{text}</li>)}</ul></section>}
+        {job.gaps.length > 0 && <section><h3>Score deductions and qualifications to verify</h3><ul>{job.gaps.map(text => <li key={text}>{text}</li>)}</ul></section>}
         {job.required.length > 0 && <section><h3>Required qualifications</h3><ul>{job.required.map((text, index) => <li key={index}>{text}</li>)}</ul></section>}
         {job.preferred.length > 0 && <section><h3>Preferred qualifications</h3><ul>{job.preferred.map((text, index) => <li key={index}>{text}</li>)}</ul></section>}
         <section><h3>Job description</h3><p className="description">{job.description}</p></section>
@@ -357,7 +358,7 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
             }}>{usesTemplate ? "Edit additions" : "Edit resume"}</button>}
           </div>
           {usesTemplate ? <div className="resume-template-preview">
-            <p>{version.payload.sections.length ? "Uploaded resume with profile additions" : "Uploaded resume template"}</p>
+            <p>{version.payload.template?.changed === false ? "Original PDF · No supported layout edit was found for this role" : version.payload.template?.changed ? "Tailored in your original typeface" : version.payload.sections.length ? "Uploaded resume with profile additions" : "Original uploaded PDF"}</p>
             <iframe title="Tailored resume PDF preview" src={`/api/resume?version=${version.id}&inline=1`} />
           </div> : <div className="resume-paper"><h3>{version.payload.identity.full_name}</h3>
             <p>{Object.entries(version.payload.identity).filter(([key, value]) => key !== "full_name" && value).map(([, value]) => value).join(" · ")}</p>

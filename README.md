@@ -53,3 +53,11 @@ npm run build
 ```
 
 If a local sandbox blocks Turbopack’s subprocess sockets, use `npm run build -- --webpack`. Run the transactional PostgreSQL checks against an isolated migrated database with `psql "$DATABASE_URL" -f tests/database.sql`. These tests cover deduplication, expiry, data isolation, quota reservations, duplicate publish protection, and stale resume edits. The Node.js tests cover provider normalization, matching and eligibility, structured AI responses with mocked transport, grounding, and PDF generation.
+
+### Verified employer discovery and PDF tailoring
+
+Apply `supabase/migrations/202612070003_verified_sources.sql` before deploying the web and worker updates. The first successful worker scan fills the verification timestamps. Old unverified leads stay out of the open queue until checked. Discovery uses the existing interval, with a default of 60 minutes. Set `DISCOVERY_INTERVAL_MINUTES=180` for three hours. A scan can finish without finding new internships.
+
+The worker also reads the public Simplify Summer 2027 directory to identify employer boards. It imports details directly from Greenhouse, Lever, Ashby, SmartRecruiters and Workday. Set `DISCOVER_EMPLOYERS=false` to use only configured boards. SmartRecruiters uses the company identifier. Workday uses `tenant.wdN.CareerSite` with the site's original capitalization. Add trusted employer-owned custom apply domains to `EMPLOYER_APPLY_HOSTS` as a comma-separated list. Review worker source failures for inaccessible boards or rate limits.
+
+Template tailoring ranks documented skills and evidence for the posting. Supported TeX layouts can reorder skill rows and equal-height bullets within their original roles and fit short profile additions below the contact header using the embedded body font. Other layouts may produce an original-only review. The review identifies that outcome. Existing versions remain downloadable. Manual regeneration uses Vercel's model configuration and background generation uses Railway's. Keep AI_TAILOR_MODEL consistent on both hosts. Profile match scores measure evidence and preferences independently of PDF wording.

@@ -16,7 +16,7 @@ export const identitySchema = z.object({
 export const preferencesSchema = z.object({
   roles: list, industries: list, locations: list, authorized_countries: list,
   arrangement: z.enum(["any", "remote", "hybrid", "on-site"]),
-  availability: date, enrollment: z.enum(["unknown", "enrolled", "not_enrolled"]),
+  term: z.string().trim().max(60).optional(), availability: date, enrollment: z.enum(["unknown", "enrolled", "not_enrolled"]),
   needs_sponsorship: z.enum(["unknown", "yes", "no"]),
   threshold: z.number().int().min(0).max(100), paused: z.boolean(),
 });
@@ -42,17 +42,17 @@ export type Match = {
   score: number; explanation: string[]; conflicts: string[]; gaps: string[];
 };
 export type Opportunity = Posting & Match & {
-  id: string; discovered_at: string; closed: boolean; statusUpdatedAt?: string;
+  sourceLabel?: string; verifiedAt?: string; id: string; discovered_at: string; closed: boolean; statusUpdatedAt?: string;
   status: "review" | "saved" | "dismissed" | "applied";
   resumeStatus: "queued" | "generating" | "ready" | "failed" | null;
   version?: { id: string; payload: Resume };
 };
 export type ResumeTemplateSummary = { id: string; filename: string };
-export type ResumeTemplateSource = { id: string; text: string };
+export type ResumeTemplateSource = { id: string; text: string; pdf?: { bytes: Uint8Array; blankRatio: number; leftMargin: number } };
 
 export const resumeSchema = z.object({
   identity: identitySchema,
-  template: z.object({ id: z.uuid() }).optional(),
+  template: z.object({ id: z.uuid(), changed: z.boolean().optional(), priority: z.array(z.string().max(80)).max(16).optional() }).optional(),
   sections: z.array(z.object({
     kind: kindSchema,
     items: z.array(z.object({ id: z.string().max(30), text: text.min(1).max(400) })).min(1).max(16),
@@ -61,6 +61,6 @@ export const resumeSchema = z.object({
   document.sections.length > 0, "This resume must have a source PDF or at least one section");
 export type Resume = z.infer<typeof resumeSchema>;
 
-export function isClosed(deadline: string | null, sources: { misses: number }[], today = new Date().toISOString().slice(0, 10)) {
-  return Boolean(deadline && deadline < today) || Boolean(sources.length && sources.every(source => source.misses >= 2));
+export function isClosed(deadline: string | null, sources: { misses: number; last_verified_at?: string | null; source?: string }[], now = new Date().toISOString()) {
+  return Boolean(deadline && deadline < now.slice(0, 10)) || Boolean(sources.length && sources.every(source => source.misses >= 2 || (source.source !== "demo:seed" && "last_verified_at" in source && (!source.last_verified_at || Date.parse(source.last_verified_at) < Date.parse(now) - 24 * 3600_000))));
 }

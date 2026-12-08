@@ -8,7 +8,7 @@ import { admin, unwrap } from "../../lib/database";
 import { authenticated } from "../../lib/session";
 import { aiConfigured, extractResume, tailor } from "../../lib/ai";
 import { isClosed, profileSchema, resumeSchema, type Posting } from "../../lib/domain";
-import { editResume, materializeTemplateResume } from "../../lib/resume";
+import { editResume } from "../../lib/resume";
 import { prepareResumeTemplate, ResumeTemplateInputError } from "../../lib/resume-template";
 import { claimResume, publishResume, resumeGenerationKey } from "../../lib/resume-generation";
 
@@ -97,7 +97,7 @@ export async function requestResume(jobId: string) {
   const { db, user } = await authenticated();
   const job = idSchema.parse(jobId);
   const [match, preferences, identity] = await Promise.all([
-    db.from("job_matches").select("conflicts,job_postings(*,job_sources(misses))").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
+    db.from("job_matches").select("conflicts,job_postings(*,job_sources(source,misses,last_verified_at))").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
     db.from("job_preferences").select("*").eq("user_id", user.id).maybeSingle(),
     db.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
   ]);
@@ -113,31 +113,28 @@ export async function requestResume(jobId: string) {
   if (profileRow?.resume_template_id) {
     const [entries, template, existing] = await Promise.all([
       db.from("profile_entries").select("kind,position,content").eq("user_id", user.id).order("position"),
-      database.from("resume_templates").select("id,source_text").eq("user_id", user.id).eq("id", profileRow.resume_template_id).maybeSingle(),
+      database.from("resume_templates").select("id,source_text,pdf_base64,bottom_whitespace,left_margin").eq("user_id", user.id).eq("id", profileRow.resume_template_id).maybeSingle(),
       db.from("generated_resumes").select("status,updated_at").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
     ]);
     const source = unwrap(template);
     if (!source) return { error: "The active PDF is unavailable. Upload your original resume again." };
     const profile = profileSchema.parse({ identity: profileRow, preferences: prefs, entries: unwrap(entries) });
-    const original = { id: source.id as string, text: source.source_text as string };
+    const original = { id: source.id as string, text: source.source_text as string, pdf: { bytes: Buffer.from(source.pdf_base64, "base64"), blankRatio: source.bottom_whitespace, leftMargin: source.left_margin } };
     const key = resumeGenerationKey(profile, posting, original);
     const claim = await claimResume(database, { user: user.id, job }, key, unwrap(existing));
     if (!claim) return { error: "A resume is already being generated. Check this opportunity again in a moment." };
     try {
-      const tailored = await tailor(database, user.id, profile, posting, original).catch(() => null);
-      const document = tailored ?? materializeTemplateResume(profile, original, { additions: [] });
+      const document = await tailor(database, user.id, profile, posting, original);
       if (!await publishResume(database, claim, profileRow.revision, document, posting.company)) {
         throw new Error("Could not publish this resume");
       }
       refresh();
-      return { ok: true, message: tailored ?
-        "A new resume from your uploaded PDF is ready." :
-        "Your uploaded PDF is ready. Scout couldn’t check for optional profile additions." };
+      return { ok: true, message: "Your resume review is ready." };
     } catch {
       await database.from("generated_resumes").update({ status: "failed", updated_at: new Date().toISOString() })
         .eq("user_id", user.id).eq("job_id", job).eq("fingerprint", key).eq("updated_at", claim.updatedAt);
       refresh();
-      return { error: "Could not save the new resume. Check your active template and try again." };
+      return { error: "Tailoring failed. Check your AI configuration and daily generation limit, then try again." };
     }
   }
 

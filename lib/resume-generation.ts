@@ -7,7 +7,7 @@ type CurrentGeneration = { status: string; updated_at: string };
 
 export function resumeGenerationKey(profile: Profile, job: Posting, template?: ResumeTemplateSource) {
   const content = hash([profile.identity, [...profile.entries].sort((a, b) => a.kind.localeCompare(b.kind) || a.position - b.position)]);
-  return hash([template ? ["resume-template-v1", template.id] : "resume-v1",
+  return hash([template ? ["resume-template-inline-v2", template.id] : "resume-v1",
     content, job.content_hash, process.env.AI_PROVIDER, process.env.AI_TAILOR_MODEL]);
 }
 
@@ -32,6 +32,6 @@ export async function publishResume(db: Database, claim: NonNullable<Awaited<Ret
   revision: string, document: Resume, company: string) {
   return unwrap(await db.rpc("finish_resume", {
     owner_id: claim.user, posting_id: claim.job, generation_key: claim.fingerprint,
-    expected_revision: revision, document, notice: `Your ${company} resume is ready to review.`,
+    expected_revision: revision, document, notice: document.template?.changed === false ? `Scout reviewed your resume for ${company}. The original PDF is available.` : `Your ${company} resume is ready to review.`,
   }));
 }

@@ -41,7 +41,13 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   const gaps: string[] = [];
   const mandatory = [...job.required, ...job.description.split(/\n|(?<=[.!?])\s+/).filter(line =>
     /\b(must|required|only|cannot|unable|not (?:provide|offer))\b/i.test(line))];
-  const requirements = mandatory.join("\n");
+  const requirements = [...mandatory, job.description].join("\n");
+  const attendance = job.description.match(/[^.!?\n]{0,45}\b(?:[1-5]|one|two|three|four|five) days? (?:per |a |each )?week[^.!?\n]{0,60}/i)?.[0];
+  if (attendance && /office|on[ -]?site|in[ -]person/i.test(attendance)) {
+    gaps.push(`Office attendance: ${attendance.trim()}.`);
+    if (prefs.arrangement === "remote" && /must|required|minimum|at least/i.test(attendance))
+      conflicts.push("The stated office attendance requirement conflicts with your remote preference.");
+  }
   const enrollmentRequired = mandatory.some(line =>
     !/\b(?:not (?:currently )?enrolled|no enrollment required|enrollment (?:is )?not required)\b/i.test(line) &&
       /\b(?:currently enrolled|current students|must.{0,35}be enrolled)\b/i.test(line));
@@ -73,12 +79,29 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   gaps.push(...job.required.filter(unsupported).slice(0, 3).map(line => `Verify requirement: ${line}`));
   gaps.push(...job.preferred.filter(unsupported).slice(0, 2).map(line => `Preferred qualification to review: ${line}`));
 
-  const score = Math.round(
-    (prefs.locations.length ? 25 : 30) * ratio(skills.length, 3) + 15 * ratio(experience.length, 4) + 15 * ratio(projects.length, 4) +
-    10 * ratio(education.length, 2) + 15 * (prefs.roles.length ? Number(Boolean(roles.length)) : 0.5) +
-    5 * (prefs.industries.length ? Number(Boolean(industries.length)) : 0.5) +
-    (prefs.locations.length ? 10 * location : 2.5) + 5 * Number(arrangement),
-  );
+  const termPattern = /\b(spring|summer|fall|autumn|winter)\s+(20\d{2})\b/gi;
+  const termKey = (term: string) => term.toLowerCase().replace("autumn", "fall").replace(/\s+/g, " ");
+  const offeredTerms = [...job.title.matchAll(termPattern)].map(m => termKey(m[0]));
+  const requestedTerms = [...(prefs.term ?? "").matchAll(termPattern)].map(m => termKey(m[0]));
+  const useTerm = requestedTerms.length > 0;
+  const termMatch = offeredTerms.some(term => requestedTerms.includes(term));
+  if (useTerm && !termMatch) gaps.push(offeredTerms.length ?
+    `Listed internship term: ${offeredTerms.join(" / ")}. Your preference: ${prefs.term}.` : "The posting title does not specify an internship term.");
+  const components: [string, number, number][] = [
+    [`Documented skills (${skills.length} matching)`, prefs.locations.length ? 25 : 30, ratio(skills.length, 3)],
+    [`Experience (${experience.length} shared terms)`, 15, ratio(experience.length, 4)],
+    [`Projects (${projects.length} shared terms)`, 15, ratio(projects.length, 4)],
+    [`Education (${education.length} shared terms)`, 10, ratio(education.length, 2)],
+    ["Internship term", useTerm ? 5 : 0, useTerm && !offeredTerms.length ? 0.5 : Number(termMatch)],
+    ["Preferred role", useTerm ? 10 : 15, prefs.roles.length ? Number(Boolean(roles.length)) : 0.5],
+    ["Preferred industry", 5, prefs.industries.length ? Number(Boolean(industries.length)) : 0.5],
+    ["Location preference", prefs.locations.length ? 10 : 5, prefs.locations.length ? location : 0.5],
+    ["Work arrangement", 5, Number(arrangement)],
+  ];
+  const score = Math.round(components.reduce((sum, [, weight, fraction]) => sum + weight * fraction, 0));
+  for (const [label, weight, fraction] of components) {
+    if (weight && fraction < 1) gaps.push(`${label} earned ${Number((weight * fraction).toFixed(2))} of ${weight} points.`);
+  }
   return { score, explanation: explanation.length ? explanation : ["The profile has limited documented overlap with this posting."], conflicts, gaps };
 }
 

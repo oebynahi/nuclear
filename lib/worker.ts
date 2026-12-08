@@ -1,3 +1,4 @@
+import { directoryBoards, verifyApplication } from "./discovery-links";
 import { Queue, Worker } from "bullmq";
 import { setTimeout as delay } from "node:timers/promises";
 import { admin, env, intEnv, pages, unwrap } from "./database";
@@ -9,7 +10,8 @@ import { profileWithResumeEvidence } from "./resume";
 import { claimResume, generationInProgress, publishResume, resumeGenerationKey } from "./resume-generation";
 
 const db = admin();
-const boards = boardsFromEnv();
+const configuredBoards = boardsFromEnv();
+let boards = configuredBoards;
 const redis = new URL(env("REDIS_URL"));
 if (!["redis:", "rediss:"].includes(redis.protocol)) throw new Error("REDIS_URL must use redis or rediss");
 const connection = {
@@ -51,14 +53,47 @@ async function discovery() {
   let ok = 0;
   let seen = 0;
   try {
+    if (process.env.DISCOVER_EMPLOYERS !== "false") {
+      try {
+        const directory = await fetch("https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README.md",
+          { signal: AbortSignal.timeout(15000) });
+        if (!directory.ok) throw new Error("Directory unavailable");
+        const candidates = directoryBoards(await directory.text());
+        const limit = intEnv("DISCOVERED_BOARD_LIMIT", 12, 1, 60);
+        const pinned = candidates.slice(0, Math.floor(limit / 2));
+        const pool = candidates.slice(pinned.length);
+        const count = Math.min(pool.length, limit - pinned.length);
+        const redisClient = await queue.client;
+        const scan = Number(await redisClient.get(queue.toKey("directory-scan")) ?? 0) + 1;
+        await redisClient.set(queue.toKey("directory-scan"), scan);
+        const rotating = Array.from({ length: count }, (_, i) => pool[((scan - 1) * count + i) % pool.length]);
+        const found = [...pinned, ...rotating];
+        if (found.length) {
+          const now = Date.now();
+          const key = queue.toKey("recent-directory-boards");
+          await redisClient.hset(key, Object.fromEntries(found.map(board => [boardKey(board), now])));
+          const stale = Object.entries(await redisClient.hgetall(key)).filter(([, time]) => Number(time) < now - 48 * 3600_000);
+          if (stale.length) await redisClient.hdel(key, ...stale.map(([source]) => source));
+        }
+        boards = [...new Map([...found, ...configuredBoards].map(board => [boardKey(board), board])).values()];
+      } catch { report("employer_directory_unavailable"); }
+    }
     for (const board of boards) {
       const source = boardKey(board);
       try {
-        const jobs = await fetchBoard(board);
-        unwrap(await db.rpc("sync_board", { board: source, postings: jobs }));
+        const results = await fetchBoard(board);
+        const jobs = [];
+        const uncertain: string[] = [];
+        for (const job of results) {
+          try {
+            if (await verifyApplication(job)) jobs.push(job);
+          } catch { uncertain.push(job.external_id); }
+          await delay(250);
+        }
+        unwrap(await db.rpc("sync_verified_board", { board: source, postings: jobs, uncertain }));
         ok++;
         seen += jobs.length;
-        unwrap(await db.from("background_executions").insert({ run_id: run.id, task: "discover", target: source, status: "completed", detail: `${jobs.length} internships` }));
+        unwrap(await db.from("background_executions").insert({ run_id: run.id, task: "discover", target: source, status: "completed", detail: `${jobs.length} verified internships; ${uncertain.length} temporarily unavailable` }));
       } catch (error) {
         const detail = error instanceof BoardError ? error.message : "Board fetch, response validation, or persistence failed";
         report("source_failed", { source, detail });
@@ -76,11 +111,12 @@ async function discovery() {
   }
 }
 
-type ActiveJob = Posting & { id: string; job_sources: { source: string; misses: number }[] };
+type ActiveJob = Posting & { id: string; discovered_at: string; job_sources: { source: string; misses: number }[] };
 async function processCandidates() {
   const users = await pages((from, to) => db.from("job_preferences").select("*").eq("paused", false).order("user_id").range(from, to));
-  const sources = new Set([...boards.map(boardKey), ...(process.env.ENABLE_DEMO_SEED === "true" ? ["demo:seed"] : [])]);
-  const jobs = (await pages<ActiveJob>((from, to) => db.from("job_postings").select("*,job_sources(source,misses)").order("id").range(from, to)))
+  const recentDirectory = process.env.DISCOVER_EMPLOYERS === "false" ? [] : Object.keys(await (await queue.client).hgetall(queue.toKey("recent-directory-boards")));
+  const sources = new Set([...boards.map(boardKey), ...recentDirectory, ...(process.env.ENABLE_DEMO_SEED === "true" ? ["demo:seed"] : [])]);
+  const jobs = (await pages<ActiveJob>((from, to) => db.from("job_postings").select("*,job_sources(source,misses,last_verified_at)").order("id").range(from, to)))
     .filter(job => {
       const activeSources = job.job_sources.filter(source => sources.has(source.source));
       return activeSources.length && !isClosed(job.deadline, activeSources);
@@ -99,15 +135,15 @@ async function processCandidates() {
       const identity = unwrap(identityResult);
       if (!identity) continue;
       const profile = profileSchema.parse({ identity, entries: unwrap(entriesResult), preferences });
-      const source = identity.resume_template_id ? unwrap(await db.from("resume_templates").select("id,source_text")
+      const source = identity.resume_template_id ? unwrap(await db.from("resume_templates").select("id,source_text,pdf_base64,bottom_whitespace,left_margin")
         .eq("id", identity.resume_template_id).eq("user_id", user).single()) : null;
-      const template = source ? { id: source.id as string, text: source.source_text as string } : undefined;
+      const template = source ? { id: source.id as string, text: source.source_text as string, pdf: { bytes: Buffer.from(source.pdf_base64, "base64"), blankRatio: source.bottom_whitespace, leftMargin: source.left_margin } } : undefined;
       const matchingProfile = template ? profileWithResumeEvidence(profile, template) : profile;
       const previous = new Map(matches.map(match => [match.job_id, match]));
       const existing = new Map(resumes.map(resume => [resume.job_id, resume]));
       const skipped = new Set(applications.filter(application => ["applied", "dismissed"].includes(application.status)).map(application => application.job_id));
       const ranked = jobs.map(job => {
-        const fingerprint = hash([template ? "match-template-v1" : "match-v2", identity.revision, job.content_hash]);
+        const fingerprint = hash(["match-breakdown-v3", identity.revision, job.content_hash]);
         const cached = previous.get(job.id);
         const match = cached?.fingerprint === fingerprint ? {
           score: cached.score, explanation: cached.explanation, conflicts: cached.conflicts, gaps: cached.gaps,
@@ -115,7 +151,8 @@ async function processCandidates() {
         return { job, fingerprint, match };
       }).sort((left, right) =>
         Number(Boolean(existing.get(right.job.id)?.requested)) - Number(Boolean(existing.get(left.job.id)?.requested)) ||
-        right.match.score - left.match.score);
+        Number(qualifies(right.match, preferences.threshold)) - Number(qualifies(left.match, preferences.threshold)) ||
+        right.job.discovered_at.localeCompare(left.job.discovered_at) || right.match.score - left.match.score);
       const changed = ranked.filter(({ job, fingerprint }) => previous.get(job.id)?.fingerprint !== fingerprint);
       for (let index = 0; index < changed.length; index += 100) {
         const batch = changed.slice(index, index + 100).map(({ job, fingerprint, match }) => ({
@@ -133,7 +170,7 @@ async function processCandidates() {
       if (!template && (!aiConfigured() || !profile.entries.length)) continue;
       const client = await queue.client;
       const quotaKey = queue.toKey(`quota/${user}`);
-      if (!template && await client.get(quotaKey)) continue;
+      if (await client.get(quotaKey)) continue;
 
       let generated = 0;
       for (const { job, match } of ranked) {
@@ -157,6 +194,7 @@ async function processCandidates() {
         let detail = `Resume prepared for ${job.title} at ${job.company}.`;
         try {
           const document = await tailor(db, user, profile, job, template);
+          if (document.template?.changed === false) detail = `Reviewed the original PDF for ${job.title}. No supported layout edit was available.`;
           const saved = await publishResume(db, claim, identity.revision, document, job.company);
           if (!saved) throw new Error("Profile changed during generation");
         } catch (error) {
