@@ -183,3 +183,7 @@ h1,h2,h3,h4,p { margin:0; }
   .settings-button { font-size:12px; }.breadcrumb { font-size:12px; gap:6px; }.top-actions { gap:3px; }.dialog-body,.dialog-head,.dialog-footer { padding-left:12px; padding-right:12px; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms !important; transition-duration:.01ms !important; } }
+.resume-template-preview { margin:0 0 14px; }
+.resume-template-preview p { margin-bottom:7px; color:var(--muted); font-size:13px; }
+.resume-template-preview iframe { display:block; width:100%; height:min(64vh, 740px); min-height:320px; border:1px solid var(--border); border-radius:8px; background:var(--soft); }
+.template-file { overflow-wrap:anywhere; }

@@ -1,13 +1,13 @@
 import { authenticated } from "../../lib/session";
 import { pages, unwrap } from "../../lib/database";
-import { defaultPreferences, emptyIdentity, isClosed, resumeSchema, type Opportunity, type Posting, type Profile } from "../../lib/domain";
+import { defaultPreferences, emptyIdentity, isClosed, resumeSchema, type Opportunity, type Posting, type Profile, type ResumeTemplateSummary } from "../../lib/domain";
 import { Workspace } from "./workspace";
 
 export const dynamic = "force-dynamic";
 
 export default async function Dashboard() {
   const { db, user } = await authenticated();
-  const [identity, preferences, entries, matches, statuses, resumes, versions, activity, notices] = await Promise.all([
+  const [identity, preferences, entries, matches, statuses, resumes, versions, activity, notices, template] = await Promise.all([
     db.from("profiles").select("full_name,email,phone,location,links").eq("user_id", user.id).maybeSingle(),
     db.from("job_preferences").select("*").eq("user_id", user.id).maybeSingle(),
     db.from("profile_entries").select("kind,position,content").eq("user_id", user.id).order("position"),
@@ -17,6 +17,7 @@ export default async function Dashboard() {
     pages((from, to) => db.from("latest_resume_versions").select("job_id,id,payload").eq("user_id", user.id).order("job_id").range(from, to)),
     db.from("background_executions").select("id,task,status,detail,created_at").eq("user_id", user.id).order("created_at", { ascending: false }).limit(8),
     db.from("notifications").select("id,job_id,message,read_at,created_at").eq("user_id", user.id).order("created_at", { ascending: false }).limit(15),
+    db.rpc("profile_resume_template").maybeSingle(),
   ]);
   const saved = unwrap(identity);
   const profile: Profile = {
@@ -43,5 +44,5 @@ export default async function Dashboard() {
   // The dynamic server page supplies one clock snapshot for a stable client render.
   // eslint-disable-next-line react-hooks/purity
   const clock = Date.now();
-  return <Workspace clock={clock} initialJobs={jobs} activity={unwrap(activity) ?? []} notices={unwrap(notices) ?? []} profile={profile} onboarding={!saved} />;
+  return <Workspace clock={clock} initialJobs={jobs} activity={unwrap(activity) ?? []} notices={unwrap(notices) ?? []} profile={profile} template={template.data as ResumeTemplateSummary | null} onboarding={!saved} />;
 }

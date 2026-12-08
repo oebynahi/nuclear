@@ -1,13 +1,15 @@
 "use server";
 
+import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admin, unwrap } from "../../lib/database";
 import { authenticated } from "../../lib/session";
-import { aiConfigured, extractResume, QuotaError } from "../../lib/ai";
+import { aiConfigured, extractResume } from "../../lib/ai";
 import { isClosed, profileSchema, resumeSchema } from "../../lib/domain";
 import { editResume } from "../../lib/resume";
+import { prepareResumeTemplate } from "../../lib/resume-template";
 
 const idSchema = z.uuid();
 const statuses = z.enum(["review", "saved", "dismissed", "applied"]);
@@ -19,14 +21,17 @@ export async function signOut() {
   redirect("/sign-in");
 }
 
-export async function saveProfile(input: unknown) {
+export async function saveProfile(input: unknown, templateSelection?: string | null) {
   const { user } = await authenticated();
   const profile = profileSchema.safeParse(input);
   if (!profile.success) return { error: profile.error.issues[0]?.message ?? "Check your profile fields." };
   const { identity, preferences, entries } = profile.data;
-  const result = await admin().rpc("store_profile", {
-    identity_data: { ...identity, user_id: user.id }, preference_data: preferences, entries,
-  });
+  const template = idSchema.nullable().optional().safeParse(templateSelection);
+  if (!template.success) return { error: "Could not select this resume template." };
+  const database = admin();
+  const profileData = { identity_data: { ...identity, user_id: user.id }, preference_data: preferences, entries };
+  const result = template.data === undefined ? await database.rpc("store_profile", profileData) :
+    await database.rpc("store_profile_with_template", { ...profileData, template_id: template.data });
   if (result.error) return { error: "Could not save the profile. Check for duplicate or oversized entries." };
   refresh();
   return { ok: true };
@@ -38,19 +43,31 @@ export async function importPdf(form: FormData) {
   if (!(file instanceof File) || file.size < 5 || file.size > 4 * 1024 * 1024) return { error: "Choose a PDF under 4 MB." };
   const header = await file.slice(0, 5).text();
   if (header !== "%PDF-") return { error: "Choose a valid PDF file." };
-  if (!aiConfigured()) return { error: "Configure an AI provider to import a resume." };
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let parsed: Awaited<ReturnType<typeof prepareResumeTemplate>>;
   try {
-    const { PDFParse } = await import("pdf-parse");
-    const parser = new PDFParse({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
-    try {
-      const { text } = await parser.getText({ first: 10 });
-      if (text.trim().length < 25) return { error: "This PDF has too little selectable text. Add your experience manually." };
-      return { draft: await extractResume(admin(), user.id, text) };
-    } finally {
-      await parser.destroy();
-    }
-  } catch (error) {
-    return { error: error instanceof QuotaError ? "Your daily import limit has been reached." : "Could not extract this PDF. Try a text-based resume." };
+    parsed = await prepareResumeTemplate(bytes);
+  } catch {
+    return { error: "Choose a text-based PDF resume with up to 10 pages." };
+  }
+  const filename = file.name.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 200) || "Resume.pdf";
+  const database = admin();
+  const { data: id, error } = await database.rpc("stage_resume_template", {
+    owner_id: user.id, template_name: filename, template_hash: createHash("sha256").update(bytes).digest("hex"),
+    pdf_data: Buffer.from(parsed.bytes).toString("base64"), extracted_text: parsed.text, blank_ratio: parsed.blankRatio, left_ratio: parsed.leftMargin,
+  });
+  if (error || !id) {
+    if (error?.message === "resume_template_limit") return { error: "You can upload up to five different templates per day." };
+    if (error?.code === "PGRST202") return { error: "The resume template database update has not been applied yet." };
+    return { error: "Could not store this PDF as a template." };
+  }
+
+  const template = { id: String(id), filename };
+  if (!aiConfigured()) return { template };
+  try {
+    return { template, draft: await extractResume(database, user.id, parsed.text) };
+  } catch {
+    return { template, notice: "The PDF is ready to use. Automatic profile extraction was unavailable." };
   }
 }
 
@@ -77,7 +94,10 @@ export async function requestResume(jobId: string) {
     return { error: "A resume cannot be queued for this opportunity." };
   }
   if (unwrap(preferences)?.paused) return { error: "Resume automation is paused in your profile." };
-  if (!aiConfigured()) return { error: "Configure an AI provider to generate resumes." };
+  if (!aiConfigured()) {
+    const { data: source } = await db.from("profiles").select("resume_template_id").eq("user_id", user.id).maybeSingle();
+    if (!source?.resume_template_id) return { error: "Upload a resume template or configure an AI provider to generate resumes." };
+  }
   const result = await admin().rpc("request_resume", { owner_id: user.id, posting_id: job });
   if (result.error) return { error: "Could not queue this resume." };
   refresh();

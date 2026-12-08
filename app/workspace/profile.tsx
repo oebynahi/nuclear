@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { FileUp, Save } from "lucide-react";
-import { kinds, sections, type Profile } from "../../lib/domain";
+import { kinds, sections, type Profile, type ResumeTemplateSummary } from "../../lib/domain";
 import { importPdf, saveProfile } from "./actions";
 
 const contact = [
@@ -12,11 +12,13 @@ const lists = [
   ["roles", "Target roles"], ["industries", "Industries"], ["locations", "Preferred locations"], ["authorized_countries", "Countries where you can work"],
 ] as const;
 
-export function ProfileForm({ profile, onboarding, demo, onSaved }: {
-  profile: Profile; onboarding: boolean; demo?: boolean; onSaved: (profile: Profile) => void;
+export function ProfileForm({ profile, template, onboarding, demo, onSaved }: {
+  profile: Profile; template?: ResumeTemplateSummary | null; onboarding: boolean; demo?: boolean; onSaved: (profile: Profile) => void;
 }) {
   const [draft, setDraft] = useState(profile);
   const [feedback, setFeedback] = useState("");
+  const [pendingTemplate, setPendingTemplate] = useState<ResumeTemplateSummary | null>();
+  const currentTemplate = pendingTemplate === undefined ? template : pendingTemplate;
   const [busy, setBusy] = useState(false);
   const [listDraft, setListDraft] = useState(() => Object.fromEntries(lists.map(([key]) => [key, profile.preferences[key].join(", ")])));
   const [factDraft, setFactDraft] = useState(() => Object.fromEntries(kinds.map(kind => [kind,
@@ -34,6 +36,11 @@ export function ProfileForm({ profile, onboarding, demo, onSaved }: {
       setFeedback("");
       try {
         const result = await importPdf(form);
+        if (!result.template) {
+          setFeedback(result.error ?? "Upload failed.");
+          return;
+        }
+        setPendingTemplate(result.template);
         if (result.draft) {
           const imported = result.draft;
           setDraft(previous => ({
@@ -41,15 +48,21 @@ export function ProfileForm({ profile, onboarding, demo, onSaved }: {
           }));
           setFactDraft(previous => Object.fromEntries(kinds.map(kind => [kind,
             [...new Set([...previous[kind].split("\n"), ...imported.entries.filter(entry => entry.kind === kind).map(entry => entry.content)])].filter(Boolean).join("\n")])));
-          setFeedback("Resume imported. Review the extracted details below, then save your profile.");
-        } else setFeedback(result.error ?? "Import failed.");
+        }
+        setFeedback(`${result.notice ? result.notice + " " : ""}Save your profile to use this PDF as your resume template.`);
       } catch { setFeedback("The import could not be completed."); }
       finally { setBusy(false); }
     }}>
       <div className="tool-icon"><FileUp size={20} /></div>
-      <div><h2>Import a PDF resume</h2><p>Review extracted details before they become part of your profile.</p></div>
+      <div><h2>Resume template</h2><p>Scout preserves the pages you upload and adds relevant profile details only when needed.</p>
+        {currentTemplate && <p className="template-file"><b>{currentTemplate.filename}</b>{pendingTemplate !== undefined && " · Save to use this file"}</p>}
+        {currentTemplate && <button type="button" className="text-button" disabled={busy} onClick={() => {
+          setPendingTemplate(null);
+          setFeedback("Save your profile to remove the template from future resumes.");
+        }}>Remove template</button>}
+      </div>
       <input aria-label="PDF resume" type="file" name="resume" accept=".pdf,application/pdf" required disabled={demo || busy} />
-      <button className="secondary" disabled={demo || busy}>Import</button>
+      <button className="secondary" disabled={demo || busy}>{currentTemplate ? "Replace PDF" : "Upload PDF"}</button>
     </form>
     <form onSubmit={async event => {
       event.preventDefault();
@@ -64,9 +77,14 @@ export function ProfileForm({ profile, onboarding, demo, onSaved }: {
           .map((content, position) => ({ kind, position, content }))),
       };
       try {
-        const result = demo ? { ok: true } : await saveProfile(next);
+        const templateId = pendingTemplate === undefined ? undefined : pendingTemplate?.id ?? null;
+        const result = demo ? { ok: true } : await saveProfile(next, templateId);
         if (result.error) setFeedback(result.error);
-        else { onSaved(next); setFeedback(demo ? "Profile updated for this demo session." : "Profile saved. Scout will check for matches in the background."); }
+        else {
+          onSaved(next);
+          if (templateId !== undefined) setPendingTemplate(undefined);
+          setFeedback(demo ? "Profile updated for this demo session." : "Profile saved. Scout will check for matches in the background.");
+        }
       } catch { setFeedback("The profile could not be saved."); }
       finally { setBusy(false); }
     }}>

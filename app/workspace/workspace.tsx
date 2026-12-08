@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
-import { sections, type Opportunity, type Profile, type Resume } from "../../lib/domain";
+import { sections, type Opportunity, type Profile, type Resume, type ResumeTemplateSummary } from "../../lib/domain";
 import { editResume } from "../../lib/resume";
 import { preferredLocationScore } from "../../lib/location";
 import { clearNotifications, requestResume, saveResume, setStatus, signOut } from "./actions";
@@ -58,8 +58,8 @@ function Badge({ job }: { job: Opportunity }) {
   return <span className={`resume-badge ${job.closed ? "closed" : job.resumeStatus ?? "waiting"}`}><i />{statusLabel(job)}</span>;
 }
 
-export function Workspace({ initialJobs, activity, profile, notices, clock, onboarding = false, demo = false }: {
-  initialJobs: Opportunity[]; activity: Event[]; profile: Profile; notices: Notice[]; clock: number; onboarding?: boolean; demo?: boolean;
+export function Workspace({ initialJobs, activity, profile, template, notices, clock, onboarding = false, demo = false }: {
+  initialJobs: Opportunity[]; activity: Event[]; profile: Profile; template?: ResumeTemplateSummary | null; notices: Notice[]; clock: number; onboarding?: boolean; demo?: boolean;
 }) {
   const router = useRouter();
   const [view, setView] = useState<View>(onboarding ? "profile" : "overview");
@@ -190,7 +190,7 @@ export function Workspace({ initialJobs, activity, profile, notices, clock, onbo
       </header>
       <main className="content">
         {message && <div className="feedback" role="status">{message}<button className="icon-button" onClick={() => setMessage("")} aria-label="Dismiss message"><X size={16} /></button></div>}
-        {view === "profile" ? <ProfileForm profile={currentProfile} demo={demo} onboarding={onboarding} onSaved={updated => {
+        {view === "profile" ? <ProfileForm profile={currentProfile} template={template} demo={demo} onboarding={onboarding} onSaved={updated => {
           if (demo) setDemoProfile(updated); else router.refresh();
         }} /> : <>
           <div className="page-heading overview-heading">
@@ -279,6 +279,7 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
   const [feedback, setFeedback] = useState("");
   const [working, run] = useTransition();
   const version = job.version;
+  const usesTemplate = Boolean(version?.payload.template);
   const [draft, setDraft] = useState<Resume["sections"]>(version?.payload.sections ?? []);
   useEffect(() => { ref.current?.showModal(); }, []);
   const move = <T,>(items: T[], from: number, to: number) => {
@@ -310,7 +311,8 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
         <section><h3>Job description</h3><p className="description">{job.description}</p></section>
       </> : mode === "edit" && version ? <section>
         <button className="text-button" onClick={() => setMode("resume")}><ArrowLeft size={15} /> Back to preview</button>
-        <p>Reorder or remove items. To change a claim, update your profile and generate a new version.</p>
+        <p>{usesTemplate ? "Reorder or remove profile additions. Your uploaded resume stays intact." :
+          "Reorder or remove items. To change a claim, update your profile and generate a new version."}</p>
         {draft.map((section, sectionIndex) => <div className="edit-section" key={section.kind}>
           <div className="edit-heading"><h3>{sections[section.kind]}</h3>
             <button className="icon-button" aria-label="Move section up" disabled={!sectionIndex} onClick={() => setDraft(move(draft, sectionIndex, sectionIndex - 1))}><ArrowUp size={16} /></button>
@@ -322,7 +324,7 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
             <button className="icon-button" aria-label="Remove item" onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: value.items.filter(line => line.id !== item.id) } : value).filter(value => value.items.length))}><X size={15} /></button>
           </div>)}
         </div>)}
-        <button className="primary" disabled={working || !draft.length} onClick={() => run(async () => {
+        <button className="primary" disabled={working || (!usesTemplate && !draft.length)} onClick={() => run(async () => {
           const selection = draft.map(section => ({ kind: section.kind, ids: section.items.map(item => item.id) }));
           try {
             if (demo) onDemoEdit(editResume(version.payload, selection));
@@ -338,12 +340,18 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
         {version ? <>
           <div className="button-row resume-actions">
             <a className="primary" href={`/api/resume?version=${version.id}${demoParams}`}><Download size={16} /> Download PDF</a>
-            <button className="secondary" onClick={() => { setDraft(version.payload.sections); setMode("edit"); }}>Edit resume</button>
+            {(!usesTemplate || version.payload.sections.length > 0) && <button className="secondary" onClick={() => {
+              setDraft(version.payload.sections);
+              setMode("edit");
+            }}>{usesTemplate ? "Edit additions" : "Edit resume"}</button>}
           </div>
-          <div className="resume-paper"><h3>{version.payload.identity.full_name}</h3>
+          {usesTemplate ? <div className="resume-template-preview">
+            <p>{version.payload.sections.length ? "Uploaded resume with profile additions" : "Uploaded resume template"}</p>
+            <iframe title="Tailored resume PDF preview" src={`/api/resume?version=${version.id}&inline=1`} />
+          </div> : <div className="resume-paper"><h3>{version.payload.identity.full_name}</h3>
             <p>{Object.entries(version.payload.identity).filter(([key, value]) => key !== "full_name" && value).map(([, value]) => value).join(" · ")}</p>
             {version.payload.sections.map(section => <section key={section.kind}><h4>{sections[section.kind]}</h4><ul>{section.items.map(item => <li key={item.id}>{item.text}</li>)}</ul></section>)}
-          </div>
+          </div>}
         </> : <div className="empty"><FileText size={26} /><h3>Resume {job.resumeStatus === "generating" ? "in progress" : "awaiting generation"}</h3><p>{job.conflicts.length ? "Review the eligibility conflicts in the job details." : "A tailored resume will appear here when processing finishes."}</p></div>}
         {!demo && <button className="secondary" disabled={working || job.closed || job.conflicts.length > 0 || job.resumeStatus === "generating" || job.resumeStatus === "queued"}
           onClick={() => run(async () => {

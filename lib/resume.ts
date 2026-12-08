@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { kindSchema, resumeSchema, type Profile, type Resume } from "./domain";
+import { kindSchema, resumeSchema, type Kind, type Profile, type Resume, type ResumeTemplateSource } from "./domain";
 
 export const resumePlanSchema = z.object({
   sections: z.array(z.object({
@@ -40,7 +40,7 @@ export function materializeResume(profile: Profile, input: unknown): Resume {
 
 export const editSchema = z.array(z.object({
   kind: kindSchema, ids: z.array(z.string().max(30)).min(1).max(16),
-})).min(1).max(6);
+})).max(6);
 export function editResume(base: Resume, input: unknown): Resume {
   const edit = editSchema.parse(input);
   const usedSections = new Set<string>();
@@ -57,5 +57,76 @@ export function editResume(base: Resume, input: unknown): Resume {
     });
     return { kind, items };
   });
-  return resumeSchema.parse({ identity: base.identity, sections });
+  return resumeSchema.parse({ ...base, sections });
+}
+
+export const templatePlanSchema = z.object({
+  additions: z.array(z.string().min(1).max(30)).max(3),
+}).strict();
+
+const normalizeText = (text: string) => text.normalize("NFKD").replace(/\p{Mark}/gu, "").toLowerCase()
+  .replace(/\.(?=\s|$)/g, " ").replace(/[^\p{Letter}\p{Number}+#.]+/gu, " ").trim();
+
+export function templateFacts(profile: Profile, source: ResumeTemplateSource) {
+  const original = ` ${normalizeText(source.text)} `;
+  const seen = new Set<string>();
+  return profile.entries.flatMap(entry => {
+    if (entry.kind !== "experience" && entry.kind !== "skills") return [];
+    const value = normalizeText(entry.content);
+    if (!value || original.includes(` ${value} `) || seen.has(value)) return [];
+    seen.add(value);
+    return [{ kind: entry.kind, id: `${entry.kind}-${entry.position}`, text: entry.content }];
+  });
+}
+
+export function materializeTemplateResume(profile: Profile, source: ResumeTemplateSource, input: unknown): Resume {
+  const { additions } = templatePlanSchema.parse(input);
+  const candidates = new Map(templateFacts(profile, source).map(fact => [fact.id, fact]));
+  const sections: Resume["sections"] = [];
+  if (new Set(additions).size !== additions.length) throw new Error("Duplicate supplemental profile reference");
+  for (const id of additions) {
+    const fact = candidates.get(id);
+    if (!fact) throw new Error("Unsupported supplemental profile reference");
+    let section = sections.find(value => value.kind === fact.kind);
+    if (!section) {
+      section = { kind: fact.kind, items: [] };
+      sections.push(section);
+    }
+    section.items.push({ id: fact.id, text: fact.text });
+  }
+  return resumeSchema.parse({ identity: profile.identity, template: { id: source.id }, sections });
+}
+
+const sourceSections: [Kind, RegExp][] = [
+  ["experience", /^(?:(?:work|professional|relevant|technical|volunteer) )?experience$/i],
+  ["education", /^(?:education|academic background)$/i],
+  ["projects", /^(?:(?:personal|academic|selected|technical) )?projects$/i],
+  ["skills", /^(?:(?:technical|core|additional) )?(?:skills|technologies|competencies)$/i],
+  ["certifications", /^(?:certifications|licenses and certifications)$/i],
+  ["achievements", /^(?:achievements|awards|honou?rs)$/i],
+];
+
+export function profileWithResumeEvidence(profile: Profile, source: ResumeTemplateSource): Profile {
+  const entries = [...profile.entries];
+  const seen = new Set(entries.map(entry => `${entry.kind}/${normalizeText(entry.content)}`));
+  let kind: Kind | undefined;
+  for (const row of source.text.split("\n")) {
+    const line = row.trim().replace(/^[•*–-]\s*/, "");
+    if (!line) continue;
+    const [heading, sameLine] = line.split(/:\s*/, 2);
+    const section = sourceSections.find(([, label]) => label.test(heading));
+    if (section) kind = section[0];
+    if (!kind || (section && !sameLine)) continue;
+    const content = section ? sameLine : line;
+    const facts = kind === "skills" ? content.replace(/^[a-z ]{1,25}:\s*/i, "").split(/[,;|•]/) : [content];
+    for (const fact of facts) {
+      const value = fact.trim().slice(0, 400);
+      const normalized = normalizeText(value);
+      const key = `${kind}/${normalized}`;
+      if (!normalized || seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ kind, position: entries.length, content: value });
+    }
+  }
+  return { ...profile, entries };
 }

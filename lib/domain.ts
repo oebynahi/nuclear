@@ -47,13 +47,18 @@ export type Opportunity = Posting & Match & {
   resumeStatus: "queued" | "generating" | "ready" | "failed" | null;
   version?: { id: string; payload: Resume };
 };
+export type ResumeTemplateSummary = { id: string; filename: string };
+export type ResumeTemplateSource = { id: string; text: string };
+
 export const resumeSchema = z.object({
   identity: identitySchema,
+  template: z.object({ id: z.uuid() }).optional(),
   sections: z.array(z.object({
     kind: kindSchema,
     items: z.array(z.object({ id: z.string().max(30), text: text.min(1).max(400) })).min(1).max(16),
-  })).min(1).max(6),
-});
+  })).max(6),
+}).refine(document => document.template ? document.sections.every(section => section.kind === "experience" || section.kind === "skills") :
+  document.sections.length > 0, "This resume must have a source PDF or at least one section");
 export type Resume = z.infer<typeof resumeSchema>;
 
 export function isClosed(deadline: string | null, sources: { misses: number }[], today = new Date().toISOString().slice(0, 10)) {

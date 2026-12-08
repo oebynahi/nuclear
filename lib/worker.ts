@@ -5,6 +5,7 @@ import { isClosed, profileSchema, type Posting } from "./domain";
 import { BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers";
 import { matchPosting, qualifies } from "./matching";
 import { aiConfigured, QuotaError, tailor } from "./ai";
+import { profileWithResumeEvidence } from "./resume";
 
 const db = admin();
 const boards = boardsFromEnv();
@@ -97,15 +98,19 @@ async function processCandidates() {
       const identity = unwrap(identityResult);
       if (!identity) continue;
       const profile = profileSchema.parse({ identity, entries: unwrap(entriesResult), preferences });
+      const source = identity.resume_template_id ? unwrap(await db.from("resume_templates").select("id,source_text")
+        .eq("id", identity.resume_template_id).eq("user_id", user).single()) : null;
+      const template = source ? { id: source.id as string, text: source.source_text as string } : undefined;
+      const matchingProfile = template ? profileWithResumeEvidence(profile, template) : profile;
       const previous = new Map(matches.map(match => [match.job_id, match]));
       const existing = new Map(resumes.map(resume => [resume.job_id, resume]));
       const skipped = new Set(applications.filter(application => ["applied", "dismissed"].includes(application.status)).map(application => application.job_id));
       const ranked = jobs.map(job => {
-        const fingerprint = hash(["match-v2", identity.revision, job.content_hash]);
+        const fingerprint = hash([template ? "match-template-v1" : "match-v2", identity.revision, job.content_hash]);
         const cached = previous.get(job.id);
         const match = cached?.fingerprint === fingerprint ? {
           score: cached.score, explanation: cached.explanation, conflicts: cached.conflicts, gaps: cached.gaps,
-        } : matchPosting(profile, job);
+        } : matchPosting(matchingProfile, job);
         return { job, fingerprint, match };
       }).sort((left, right) =>
         Number(Boolean(existing.get(right.job.id)?.requested)) - Number(Boolean(existing.get(left.job.id)?.requested)) ||
@@ -124,10 +129,10 @@ async function processCandidates() {
           detail: `${newMatches} new internship ${newMatches === 1 ? "match" : "matches"} added.`,
         }));
       }
-      if (!aiConfigured() || !profile.entries.length) continue;
+      if (!template && (!aiConfigured() || !profile.entries.length)) continue;
       const client = await queue.client;
       const quotaKey = queue.toKey(`quota/${user}`);
-      if (await client.get(quotaKey)) continue;
+      if (!template && await client.get(quotaKey)) continue;
       const profileContent = hash([profile.identity, [...profile.entries].sort((a, b) => a.kind.localeCompare(b.kind) || a.position - b.position)]);
 
       let generated = 0;
@@ -135,7 +140,8 @@ async function processCandidates() {
         const current = existing.get(job.id);
         if (generated >= generationsPerPass) break;
         if (match.conflicts.length || (!current?.requested && (!qualifies(match, preferences.threshold) || skipped.has(job.id)))) continue;
-        const generationKey = hash(["resume-v1", profileContent, job.content_hash, process.env.AI_PROVIDER, process.env.AI_TAILOR_MODEL]);
+        const generationKey = hash([template ? ["resume-template-v1", template.id] : "resume-v1",
+          profileContent, job.content_hash, process.env.AI_PROVIDER, process.env.AI_TAILOR_MODEL]);
         if (current?.fingerprint === generationKey) {
           if (current.status === "ready" && !current.requested) continue;
           if (["failed", "generating"].includes(current.status) && Date.now() - Date.parse(current.updated_at) < 30 * 60_000) continue;
@@ -160,7 +166,7 @@ async function processCandidates() {
         let status = "completed";
         let detail = `Resume prepared for ${job.title} at ${job.company}.`;
         try {
-          const document = await tailor(db, user, profile, job);
+          const document = await tailor(db, user, profile, job, template);
           const saved = unwrap(await db.rpc("finish_resume", {
             owner_id: user, posting_id: job.id, generation_key: generationKey, expected_revision: identity.revision,
             document, notice: `Your ${job.company} resume is ready to review.`,
