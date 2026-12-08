@@ -151,6 +151,16 @@ test("AI adapters validate structured outputs and enforce quota before provider 
   await assert.rejects(extractResume(fake(null), "user", "Skills: TypeScript"), QuotaError);
   assert.equal(requests.mock.callCount(), 0);
   assert.match((await tailor(fake(1), "user", demoProfile, demoJobs[0])).sections[0].items[0].text, /accessible React/);
+  requests.mock.mockImplementationOnce(async (_url: string, options: RequestInit) => {
+    const body = JSON.parse(String(options.body));
+    assert.equal(body.tools[0].function.strict, true);
+    assert.equal(body.parallel_tool_calls, false);
+    return Response.json({ choices: [{ message: { tool_calls: [{ function: { arguments: "incomplete" } }] } }] });
+  });
+  const recovered = await tailor(fake(1), "user", demoProfile, { ...demoJobs[0], description: "Build with React" },
+    { id: "10000000-0000-4000-8000-000000000003", text: "Skills\nReact" });
+  assert.deepEqual(recovered.template?.priority, ["React"]);
+  assert.deepEqual(recovered.sections, []);
   process.env.AI_PROVIDER = "anthropic";
   const imported = await extractResume(fake(2), "user", "Jamie Parker\nSkills: TypeScript");
   assert.equal(imported.identity.email, "");
