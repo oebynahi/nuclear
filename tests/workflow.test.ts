@@ -4,6 +4,7 @@ import { PDFParse } from "pdf-parse";
 import { editResume, materializeResume } from "../lib/resume";
 import { renderPdf } from "../lib/pdf";
 import { boardsFromEnv, canonicalUrl, discover, BoardError } from "../lib/providers";
+import { tailoringLocationPriority } from "../lib/location";
 import { matchPosting, qualifies } from "../lib/matching";
 import { demoJobs, demoProfile } from "../lib/demo";
 import { isClosed, type Posting } from "../lib/domain";
@@ -128,7 +129,11 @@ test("AI adapters validate structured outputs and enforce quota before provider 
   process.env.OPENAI_API_KEY = "test-key";
   process.env.ANTHROPIC_API_KEY = "test-key";
   const fake = (data: number | null) => ({
-    rpc: async () => ({ data, error: null }),
+    rpc: async (_name: string, params: { action: string; daily_limit: number | null }) => {
+      if (params.action === "tailor") assert.equal(params.daily_limit, null);
+      else assert.equal(typeof params.daily_limit, "number");
+      return { data, error: null };
+    },
     from: () => ({ update: () => ({ eq: async () => ({ data: null, error: null }) }) }),
   }) as unknown as Database;
   const requests = context.mock.method(globalThis, "fetch", async (url: string, options: RequestInit) => {
@@ -143,7 +148,7 @@ test("AI adapters validate structured outputs and enforce quota before provider 
       entries: [{ kind: "skills", quote: "TypeScript" }, { kind: "certifications", quote: "Invented qualification" }],
     } }] });
   });
-  await assert.rejects(tailor(fake(null), "user", demoProfile, demoJobs[0]), QuotaError);
+  await assert.rejects(extractResume(fake(null), "user", "Skills: TypeScript"), QuotaError);
   assert.equal(requests.mock.callCount(), 0);
   assert.match((await tailor(fake(1), "user", demoProfile, demoJobs[0])).sections[0].items[0].text, /accessible React/);
   process.env.AI_PROVIDER = "anthropic";
@@ -197,4 +202,14 @@ test("Canada preset adds regional boards once and preserves custom board configu
   assert.ok(configured.some(board => board.slug === "rivianvw.tech"));
   assert.ok(configured.some(board => board.slug === "stripe"));
   assert.deepEqual(configured.filter(board => board.slug === "orennia").map(board => board.company), ["Custom label"]);
+});
+
+
+test("tailoring prioritizes the home province ahead of out-of-region jobs", () => {
+  const priority = (location: string, arrangement = "on-site") =>
+    tailoringLocationPriority(location, arrangement, "Edmonton, AB", ["Canada", "Alberta", "Ontario", "Remote"]);
+  assert.ok(priority("Edmonton, AB") > priority("Calgary, AB"));
+  assert.ok(priority("Calgary, AB") > priority("Toronto, ON"));
+  assert.ok(priority("Calgary, AB") > priority("Arlington, TX"));
+  assert.equal(priority("Remote (United States)", "remote"), 0);
 });

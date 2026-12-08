@@ -45,7 +45,7 @@ async function structured<S extends z.ZodType>(db: Database, user: string, purpo
   const model = modelFor(purpose);
   const anthropic = provider === "anthropic";
   const key = env(anthropic ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY");
-  const dailyLimit = purpose === "tailor" ? intEnv("RESUMES_PER_USER_PER_DAY", 5, 0, 100) : intEnv("IMPORTS_PER_USER_PER_DAY", 3, 0, 30);
+  const dailyLimit = purpose === "tailor" ? null : intEnv("IMPORTS_PER_USER_PER_DAY", 3, 0, 30);
   const reservation = unwrap(await db.rpc("reserve_ai", { owner_id: user, action: purpose, model_name: model, daily_limit: dailyLimit }));
   if (reservation === null) throw new QuotaError("Daily limit reached");
   const schemaJson = z.toJSONSchema(schema);

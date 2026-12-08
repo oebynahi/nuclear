@@ -4,8 +4,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { admin, env, intEnv, pages, unwrap } from "./database";
 import { isClosed, profileSchema, type Posting } from "./domain";
 import { BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers";
+import { tailoringLocationPriority } from "./location";
 import { matchPosting, qualifies } from "./matching";
-import { aiConfigured, QuotaError, tailor, tailoringFailure } from "./ai";
+import { aiConfigured, tailor, tailoringFailure } from "./ai";
 import { profileWithResumeEvidence } from "./resume";
 import { claimResume, generationInProgress, publishResume, resumeGenerationKey } from "./resume-generation";
 
@@ -23,7 +24,7 @@ const queue = new Queue("internship-studio", { connection });
 const interval = intEnv("DISCOVERY_INTERVAL_MINUTES", 60, 5, 1440);
 const processingInterval = intEnv("PROCESS_INTERVAL_MINUTES", 5, 1, 60);
 const sourceDelay = intEnv("SOURCE_DELAY_MS", 1200, 250, 60_000);
-const generationsPerPass = intEnv("GENERATIONS_PER_USER_PER_PASS", 2, 1, 20);
+const generationsPerPass = intEnv("GENERATIONS_PER_USER_PER_PASS", 8, 1, 20);
 const options = { attempts: 3, backoff: { type: "exponential", delay: 30_000 }, removeOnComplete: 50, removeOnFail: 100 };
 
 function report(event: string, fields: Record<string, unknown> = {}) {
@@ -148,11 +149,13 @@ async function processCandidates() {
         const match = cached?.fingerprint === fingerprint ? {
           score: cached.score, explanation: cached.explanation, conflicts: cached.conflicts, gaps: cached.gaps,
         } : matchPosting(matchingProfile, job);
-        return { job, fingerprint, match };
+        const locationPriority = tailoringLocationPriority(job.location, job.arrangement, profile.identity.location, preferences.locations);
+        return { job, fingerprint, match, locationPriority };
       }).sort((left, right) =>
         Number(Boolean(existing.get(right.job.id)?.requested)) - Number(Boolean(existing.get(left.job.id)?.requested)) ||
         Number(qualifies(right.match, preferences.threshold)) - Number(qualifies(left.match, preferences.threshold)) ||
-        right.job.discovered_at.localeCompare(left.job.discovered_at) || right.match.score - left.match.score);
+        right.locationPriority - left.locationPriority ||
+        right.match.score - left.match.score || right.job.discovered_at.localeCompare(left.job.discovered_at));
       const changed = ranked.filter(({ job, fingerprint }) => previous.get(job.id)?.fingerprint !== fingerprint);
       for (let index = 0; index < changed.length; index += 100) {
         const batch = changed.slice(index, index + 100).map(({ job, fingerprint, match }) => ({
@@ -168,9 +171,6 @@ async function processCandidates() {
         }));
       }
       if (!template && (!aiConfigured() || !profile.entries.length)) continue;
-      const client = await queue.client;
-      const quotaKey = queue.toKey(`quota/${user}`);
-      if (await client.get(quotaKey)) continue;
 
       let generated = 0;
       for (const { job, match } of ranked) {
@@ -198,24 +198,18 @@ async function processCandidates() {
           const saved = await publishResume(db, claim, identity.revision, document, job.company);
           if (!saved) throw new Error("Profile changed during generation");
         } catch (error) {
-          const quota = error instanceof QuotaError;
-          status = quota ? "deferred" : "failed";
+          status = "failed";
           detail = tailoringFailure(error);
-          if (!quota) report("resume_tailoring_failed", { message: detail });
+          report("resume_tailoring_failed", { message: detail });
           unwrap(await db.from("generated_resumes").update({
-            status: quota ? "queued" : "failed",
+            status: "failed",
             ...(current?.requested ? { requested: true } : {}),
             updated_at: new Date().toISOString(),
           }).eq("user_id", user).eq("job_id", job.id).eq("fingerprint", generationKey).eq("updated_at", claim.updatedAt));
         }
         unwrap(await db.from("background_executions").insert({ user_id: user, task: "resume", target: job.id, status, detail }));
         generated++;
-        if (status === "deferred") {
-          const now = new Date();
-          const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
-          await client.set(quotaKey, "1", { PX: midnight - now.getTime() });
-          break;
-        }
+
       }
     } catch {
       report("profile_processing_failed");

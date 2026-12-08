@@ -53,3 +53,15 @@ export function preferredLocationScore(location: string, arrangement: string, pr
   }
   return score;
 }
+
+export function tailoringLocationPriority(location: string, arrangement: string, home: string, preferred: string[]) {
+  const homeLocation = home.split(",")[0].trim();
+  if (homeLocation && preferredLocationScore(location, arrangement, [homeLocation]) === 1) return 3;
+
+  const homeRegions = locationParts(home).flatMap(part => part.canadianRegions.map(region => region.code));
+  if (homeRegions.some(region => preferredLocationScore(location, arrangement, [region]) === 1)) return 2;
+
+  // A remote label alone gives no evidence that the employer hires in the user's region.
+  const namedPlaces = preferred.filter(place => normalize(place) !== "remote");
+  return preferredLocationScore(location, arrangement, namedPlaces) > 0 ? 1 : 0;
+}
