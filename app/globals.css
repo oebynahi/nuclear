@@ -187,3 +187,5 @@ h1,h2,h3,h4,p { margin:0; }
 .resume-template-preview p { margin-bottom:7px; color:var(--muted); font-size:13px; }
 .resume-template-preview iframe { display:block; width:100%; height:min(64vh, 740px); min-height:320px; border:1px solid var(--border); border-radius:8px; background:var(--soft); }
 .template-file { overflow-wrap:anywhere; }
+.import-panel .upload-feedback { flex-basis:100%; margin:0; }
+.resume-source-notice { font-size:14px; color:var(--muted); margin:0 0 12px; overflow-wrap:anywhere; }

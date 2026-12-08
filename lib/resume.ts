@@ -130,3 +130,7 @@ export function profileWithResumeEvidence(profile: Profile, source: ResumeTempla
   }
   return { ...profile, entries };
 }
+
+export function resumeUsesTemplate(resume: Resume | undefined, templateId: string | undefined) {
+  return Boolean(resume && (!templateId || resume.template?.id === templateId));
+}

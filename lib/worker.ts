@@ -6,6 +6,7 @@ import { BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers
 import { matchPosting, qualifies } from "./matching";
 import { aiConfigured, QuotaError, tailor } from "./ai";
 import { profileWithResumeEvidence } from "./resume";
+import { claimResume, generationInProgress, publishResume, resumeGenerationKey } from "./resume-generation";
 
 const db = admin();
 const boards = boardsFromEnv();
@@ -133,15 +134,14 @@ async function processCandidates() {
       const client = await queue.client;
       const quotaKey = queue.toKey(`quota/${user}`);
       if (!template && await client.get(quotaKey)) continue;
-      const profileContent = hash([profile.identity, [...profile.entries].sort((a, b) => a.kind.localeCompare(b.kind) || a.position - b.position)]);
 
       let generated = 0;
       for (const { job, match } of ranked) {
         const current = existing.get(job.id);
         if (generated >= generationsPerPass) break;
         if (match.conflicts.length || (!current?.requested && (!qualifies(match, preferences.threshold) || skipped.has(job.id)))) continue;
-        const generationKey = hash([template ? ["resume-template-v1", template.id] : "resume-v1",
-          profileContent, job.content_hash, process.env.AI_PROVIDER, process.env.AI_TAILOR_MODEL]);
+        if (generationInProgress(current)) continue;
+        const generationKey = resumeGenerationKey(profile, job, template);
         if (current?.fingerprint === generationKey) {
           if (current.status === "ready" && !current.requested) continue;
           if (["failed", "generating"].includes(current.status) && Date.now() - Date.parse(current.updated_at) < 30 * 60_000) continue;
@@ -151,26 +151,13 @@ async function processCandidates() {
           db.from("job_preferences").select("paused").eq("user_id", user).maybeSingle(),
         ]);
         if (unwrap(freshIdentity)?.revision !== identity.revision || unwrap(freshPreferences)?.paused !== false) break;
-        const started = new Date().toISOString();
-        if (current) {
-          const claimed = unwrap(await db.from("generated_resumes").update({
-            status: "generating", fingerprint: generationKey, requested: false, updated_at: started,
-          }).eq("user_id", user).eq("job_id", job.id).eq("updated_at", current.updated_at).select("job_id"));
-          if (!claimed?.length) continue;
-        } else {
-          const claimed = unwrap(await db.from("generated_resumes").upsert({
-            user_id: user, job_id: job.id, status: "generating", fingerprint: generationKey, updated_at: started,
-          }, { onConflict: "user_id,job_id", ignoreDuplicates: true }).select("job_id"));
-          if (!claimed?.length) continue;
-        }
+        const claim = await claimResume(db, { user, job: job.id }, generationKey, current);
+        if (!claim) continue;
         let status = "completed";
         let detail = `Resume prepared for ${job.title} at ${job.company}.`;
         try {
           const document = await tailor(db, user, profile, job, template);
-          const saved = unwrap(await db.rpc("finish_resume", {
-            owner_id: user, posting_id: job.id, generation_key: generationKey, expected_revision: identity.revision,
-            document, notice: `Your ${job.company} resume is ready to review.`,
-          }));
+          const saved = await publishResume(db, claim, identity.revision, document, job.company);
           if (!saved) throw new Error("Profile changed during generation");
         } catch (error) {
           const quota = error instanceof QuotaError;
@@ -180,7 +167,7 @@ async function processCandidates() {
             status: quota ? "queued" : "failed",
             ...(current?.requested ? { requested: true } : {}),
             updated_at: new Date().toISOString(),
-          }).eq("user_id", user).eq("job_id", job.id).eq("fingerprint", generationKey));
+          }).eq("user_id", user).eq("job_id", job.id).eq("fingerprint", generationKey).eq("updated_at", claim.updatedAt));
         }
         unwrap(await db.from("background_executions").insert({ user_id: user, task: "resume", target: job.id, status, detail }));
         generated++;

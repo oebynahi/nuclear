@@ -8,7 +8,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { sections, type Opportunity, type Profile, type Resume, type ResumeTemplateSummary } from "../../lib/domain";
-import { editResume } from "../../lib/resume";
+import { editResume, resumeUsesTemplate } from "../../lib/resume";
 import { preferredLocationScore } from "../../lib/location";
 import { clearNotifications, requestResume, saveResume, setStatus, signOut } from "./actions";
 import { ProfileForm } from "./profile";
@@ -54,12 +54,15 @@ function CompanyMark({ company }: { company: string }) {
       : key === "notion" ? <span className="notion-logo">N</span> : key === "ramp" ? <ArrowUpRight size={21} /> : letters(company)}
   </span>;
 }
-function Badge({ job }: { job: Opportunity }) {
-  return <span className={`resume-badge ${job.closed ? "closed" : job.resumeStatus ?? "waiting"}`}><i />{statusLabel(job)}</span>;
+function Badge({ job, template }: { job: Opportunity; template?: ResumeTemplateSummary | null }) {
+  const outdated = template && job.version && !resumeUsesTemplate(job.version.payload, template.id);
+  const showOutdated = outdated && !job.closed && job.resumeStatus !== "generating" && job.resumeStatus !== "queued";
+  return <span className={`resume-badge ${job.closed ? "closed" : showOutdated ? "waiting" : job.resumeStatus ?? "waiting"}`}><i />
+    {showOutdated ? "Needs update" : statusLabel(job)}</span>;
 }
 
-export function Workspace({ initialJobs, activity, profile, template, notices, clock, onboarding = false, demo = false }: {
-  initialJobs: Opportunity[]; activity: Event[]; profile: Profile; template?: ResumeTemplateSummary | null; notices: Notice[]; clock: number; onboarding?: boolean; demo?: boolean;
+export function Workspace({ initialJobs, activity, profile, template, templateError, notices, clock, onboarding = false, demo = false }: {
+  initialJobs: Opportunity[]; activity: Event[]; profile: Profile; template?: ResumeTemplateSummary | null; templateError?: string; notices: Notice[]; clock: number; onboarding?: boolean; demo?: boolean;
 }) {
   const router = useRouter();
   const [view, setView] = useState<View>(onboarding ? "profile" : "overview");
@@ -130,7 +133,7 @@ export function Workspace({ initialJobs, activity, profile, template, notices, c
   }
 
   const openJobs = jobs.filter(job => !job.closed && job.status !== "dismissed" && job.status !== "applied");
-  const ready = openJobs.filter(job => job.version);
+  const ready = openJobs.filter(job => resumeUsesTemplate(job.version?.payload, template?.id));
   const high = openJobs.filter(job => job.score >= 85 && !job.conflicts.length);
   const saved = jobs.filter(job => job.status === "saved");
   const stats = [
@@ -144,7 +147,7 @@ export function Workspace({ initialJobs, activity, profile, template, notices, c
     : view === "opportunities" && tab === "Dismissed" ? jobs.filter(job => job.status === "dismissed") : openJobs;
   const recentCutoff = clock - 7 * 86_400_000;
   const filtered = candidates.filter(job => (!query || `${job.title} ${job.company} ${job.location}`.toLowerCase().includes(query.toLowerCase())) &&
-    (tab !== "High match" || job.score >= 85 && !job.conflicts.length) && (tab !== "Resume ready" || job.version) &&
+    (tab !== "High match" || job.score >= 85 && !job.conflicts.length) && (tab !== "Resume ready" || resumeUsesTemplate(job.version?.payload, template?.id)) &&
     (tab !== "New this week" || Date.parse(job.discovered_at) >= recentCutoff) &&
     (tab !== locationTab || preferredLocationScore(job.location, job.arrangement, locations) > 0))
     .sort((left, right) => view === "applied" ? (right.statusUpdatedAt ?? "").localeCompare(left.statusUpdatedAt ?? "") :
@@ -190,7 +193,7 @@ export function Workspace({ initialJobs, activity, profile, template, notices, c
       </header>
       <main className="content">
         {message && <div className="feedback" role="status">{message}<button className="icon-button" onClick={() => setMessage("")} aria-label="Dismiss message"><X size={16} /></button></div>}
-        {view === "profile" ? <ProfileForm profile={currentProfile} template={template} demo={demo} onboarding={onboarding} onSaved={updated => {
+        {view === "profile" ? <ProfileForm profile={currentProfile} template={template} templateError={templateError} demo={demo} onboarding={onboarding} onSaved={updated => {
           if (demo) setDemoProfile(updated); else router.refresh();
         }} /> : <>
           <div className="page-heading overview-heading">
@@ -231,7 +234,7 @@ export function Workspace({ initialJobs, activity, profile, template, notices, c
                       <small>{view === "applied" && job.statusUpdatedAt ? `Applied ${date(job.statusUpdatedAt)}` : [arrangementName(job.arrangement), date(job.discovered_at)].filter(Boolean).join(" · ")}</small>
                     </button>
                     <span className={`score ${job.score >= 85 ? "high" : ""}`}>{job.score}%</span>
-                    <Badge job={job} />
+                    <Badge job={job} template={template} />
                     <button className={`icon-button row-save ${job.status === "saved" ? "is-saved" : ""}`} aria-label={job.status === "saved" ? "Remove saved opportunity" : "Save opportunity"}
                       disabled={pending || job.status === "applied" || job.status === "dismissed"} onClick={() => updateStatus(job.id, job.status === "saved" ? "review" : "saved")}><Bookmark size={17} /></button>
                   </article>)}
@@ -263,22 +266,24 @@ export function Workspace({ initialJobs, activity, profile, template, notices, c
         </>}
       </main>
     </div>
-    {activeJob && <JobDialog key={activeJob.id} job={activeJob} demo={demo} pending={pending} onClose={() => setSelection(undefined)}
+    {activeJob && <JobDialog key={activeJob.id} job={activeJob} template={template} templateError={templateError} demo={demo} pending={pending} onClose={() => setSelection(undefined)}
+      onProfile={() => { setSelection(undefined); navigate("profile"); }}
       statusFeedback={message} onStatus={status => updateStatus(activeJob.id, status)} onRefresh={() => router.refresh()}
       onDemoEdit={resume => setDemoJobs(items => items.map(item => item.id === activeJob.id && item.version
         ? { ...item, version: { ...item.version, payload: resume } } : item))} />}
   </div>;
 }
 
-function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRefresh, onDemoEdit }: {
-  job: Opportunity; demo: boolean; pending: boolean; statusFeedback: string; onClose: () => void; onStatus: (status: Opportunity["status"]) => void;
+function JobDialog({ job, template, templateError, demo, pending, statusFeedback, onClose, onProfile, onStatus, onRefresh, onDemoEdit }: {
+  job: Opportunity; template?: ResumeTemplateSummary | null; templateError?: string;
+  demo: boolean; pending: boolean; statusFeedback: string; onClose: () => void; onProfile: () => void; onStatus: (status: Opportunity["status"]) => void;
   onRefresh: () => void; onDemoEdit: (resume: Resume) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<"job" | "resume" | "edit">("job");
   const [feedback, setFeedback] = useState("");
   const [working, run] = useTransition();
-  const version = job.version;
+  const version = !templateError && resumeUsesTemplate(job.version?.payload, template?.id) ? job.version : undefined;
   const usesTemplate = Boolean(version?.payload.template);
   const [draft, setDraft] = useState<Resume["sections"]>(version?.payload.sections ?? []);
   useEffect(() => { ref.current?.showModal(); }, []);
@@ -296,7 +301,7 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
     </div>
     <div className="dialog-body">
       <h2 id="job-title">{job.title}</h2>
-      <div className="dialog-meta"><span className="score high">{job.score}% match</span><Badge job={job} /><span>Discovered {date(job.discovered_at)}</span>
+      <div className="dialog-meta"><span className="score high">{job.score}% match</span><Badge job={job} template={template} /><span>Discovered {date(job.discovered_at)}</span>
         {job.posted_at && <span>Posted {date(job.posted_at)}</span>}{job.deadline && <span>Apply by {date(job.deadline)}</span>}
         {arrangementName(job.arrangement) && <span>{arrangementName(job.arrangement)}</span>}</div>
       <div className="dialog-tabs"><button className={mode === "job" ? "selected" : ""} onClick={() => setMode("job")}>Job details</button>
@@ -337,6 +342,12 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
           } catch { setFeedback("Could not save your changes."); }
         })}><Check size={16} /> Save version</button>
       </section> : <>
+        {templateError && <p className="feedback" role="status">{templateError}</p>}
+        {!demo && !template && !templateError && !usesTemplate && <div className="resume-source-notice">
+          <p>{version ? "This older version was built from profile entries." : "Add your original resume to preserve its layout."}</p>
+          <button className="text-button" onClick={onProfile}>Upload original PDF</button>
+        </div>}
+        {template && <p className="resume-source-notice">Active template <b>{template.filename}</b></p>}
         {version ? <>
           <div className="button-row resume-actions">
             <a className="primary" href={`/api/resume?version=${version.id}${demoParams}`}><Download size={16} /> Download PDF</a>
@@ -352,15 +363,21 @@ function JobDialog({ job, demo, pending, statusFeedback, onClose, onStatus, onRe
             <p>{Object.entries(version.payload.identity).filter(([key, value]) => key !== "full_name" && value).map(([, value]) => value).join(" · ")}</p>
             {version.payload.sections.map(section => <section key={section.kind}><h4>{sections[section.kind]}</h4><ul>{section.items.map(item => <li key={item.id}>{item.text}</li>)}</ul></section>)}
           </div>}
-        </> : <div className="empty"><FileText size={26} /><h3>Resume {job.resumeStatus === "generating" ? "in progress" : "awaiting generation"}</h3><p>{job.conflicts.length ? "Review the eligibility conflicts in the job details." : "A tailored resume will appear here when processing finishes."}</p></div>}
-        {!demo && <button className="secondary" disabled={working || job.closed || job.conflicts.length > 0 || job.resumeStatus === "generating" || job.resumeStatus === "queued"}
+        </> : <div className="empty"><FileText size={26} />
+          <h3>{template ? "Create a version from your uploaded PDF" : "Resume awaiting generation"}</h3>
+          <p>{job.conflicts.length ? "Review the eligibility conflicts in the job details." :
+            template ? "You’ll be able to preview and download the new version here." : "A tailored resume will appear here when processing finishes."}</p>
+        </div>}
+        {!demo && !templateError && <button className={version ? "secondary" : "primary"}
+          disabled={working || job.closed || job.conflicts.length > 0 || (!template && ["generating", "queued"].includes(job.resumeStatus ?? ""))}
           onClick={() => run(async () => {
             try {
               const result = await requestResume(job.id);
-              setFeedback(result.error ?? "Resume queued for background processing.");
+              setFeedback(result.error ?? result.message ?? "Resume updated.");
               onRefresh();
-            } catch { setFeedback("The resume could not be queued."); }
-          })}>{version ? "Regenerate resume" : "Queue resume"}</button>}
+            } catch { setFeedback("The resume could not be generated."); }
+          })}>{working ? "Preparing resume…" : template ? (version ? "Regenerate from uploaded PDF" : "Create from uploaded PDF") :
+            version ? "Regenerate from profile" : "Queue resume from profile"}</button>}
       </>}
     </div>
     <div className="dialog-footer">

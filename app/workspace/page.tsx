@@ -25,6 +25,9 @@ export default async function Dashboard() {
     preferences: unwrap(preferences) ?? defaultPreferences,
     entries: unwrap(entries) ?? [],
   };
+  const templateError = template.error?.code === "PGRST202"
+    ? "Resume template storage needs the Supabase resume template migration."
+    : template.error ? "Scout couldn’t check your active resume template. Refresh and try again." : undefined;
   const statusIndex = new Map(statuses.map(row => [row.job_id, row]));
   const resumeIndex = new Map(resumes.map(row => [row.job_id, row.status]));
   const versionIndex = new Map(versions.map(row => [row.job_id, row]));
@@ -44,5 +47,5 @@ export default async function Dashboard() {
   // The dynamic server page supplies one clock snapshot for a stable client render.
   // eslint-disable-next-line react-hooks/purity
   const clock = Date.now();
-  return <Workspace clock={clock} initialJobs={jobs} activity={unwrap(activity) ?? []} notices={unwrap(notices) ?? []} profile={profile} template={template.data as ResumeTemplateSummary | null} onboarding={!saved} />;
+  return <Workspace clock={clock} initialJobs={jobs} activity={unwrap(activity) ?? []} notices={unwrap(notices) ?? []} profile={profile} template={template.data as ResumeTemplateSummary | null} templateError={templateError} onboarding={!saved} />;
 }

@@ -1,15 +1,16 @@
 "use server";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { admin, unwrap } from "../../lib/database";
 import { authenticated } from "../../lib/session";
-import { aiConfigured, extractResume } from "../../lib/ai";
-import { isClosed, profileSchema, resumeSchema } from "../../lib/domain";
-import { editResume } from "../../lib/resume";
+import { aiConfigured, extractResume, tailor } from "../../lib/ai";
+import { isClosed, profileSchema, resumeSchema, type Posting } from "../../lib/domain";
+import { editResume, materializeTemplateResume } from "../../lib/resume";
 import { prepareResumeTemplate } from "../../lib/resume-template";
+import { claimResume, publishResume, resumeGenerationKey } from "../../lib/resume-generation";
 
 const idSchema = z.uuid();
 const statuses = z.enum(["review", "saved", "dismissed", "applied"]);
@@ -63,11 +64,17 @@ export async function importPdf(form: FormData) {
   }
 
   const template = { id: String(id), filename };
-  if (!aiConfigured()) return { template };
+  const activation = await database.from("profiles").update({
+    resume_template_id: template.id, updated_at: new Date().toISOString(), revision: randomUUID(),
+  }).eq("user_id", user.id).select("user_id").maybeSingle();
+  if (activation.error) return { error: "The PDF uploaded, but Scout could not activate it. Try uploading again." };
+  const active = Boolean(activation.data);
+  refresh();
+  if (!aiConfigured()) return { template, active };
   try {
-    return { template, draft: await extractResume(database, user.id, parsed.text) };
+    return { template, active, draft: await extractResume(database, user.id, parsed.text) };
   } catch {
-    return { template, notice: "The PDF is ready to use. Automatic profile extraction was unavailable." };
+    return { template, active, notice: "Automatic profile extraction was unavailable." };
   }
 }
 
@@ -85,23 +92,57 @@ export async function setStatus(jobId: string, statusInput: string) {
 export async function requestResume(jobId: string) {
   const { db, user } = await authenticated();
   const job = idSchema.parse(jobId);
-  const [match, preferences] = await Promise.all([
-    db.from("job_matches").select("conflicts,job_postings(deadline,job_sources(misses))").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
-    db.from("job_preferences").select("paused").eq("user_id", user.id).maybeSingle(),
+  const [match, preferences, identity] = await Promise.all([
+    db.from("job_matches").select("conflicts,job_postings(*,job_sources(misses))").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
+    db.from("job_preferences").select("*").eq("user_id", user.id).maybeSingle(),
+    db.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
   ]);
-  const row = unwrap(match) as { conflicts: string[]; job_postings: { deadline: string | null; job_sources: { misses: number }[] } | null } | null;
-  if (!row?.job_postings || row.conflicts.length || isClosed(row.job_postings.deadline, row.job_postings.job_sources)) {
-    return { error: "A resume cannot be queued for this opportunity." };
+  const row = unwrap(match) as { conflicts: string[]; job_postings: (Posting & { job_sources: { misses: number }[] }) | null } | null;
+  const posting = row?.job_postings;
+  if (!posting || row.conflicts.length || isClosed(posting.deadline, posting.job_sources)) {
+    return { error: "A resume cannot be generated for this opportunity." };
   }
-  if (unwrap(preferences)?.paused) return { error: "Resume automation is paused in your profile." };
-  if (!aiConfigured()) {
-    const { data: source } = await db.from("profiles").select("resume_template_id").eq("user_id", user.id).maybeSingle();
-    if (!source?.resume_template_id) return { error: "Upload a resume template or configure an AI provider to generate resumes." };
+  const prefs = unwrap(preferences);
+  const profileRow = unwrap(identity);
+  const database = admin();
+
+  if (profileRow?.resume_template_id) {
+    const [entries, template, existing] = await Promise.all([
+      db.from("profile_entries").select("kind,position,content").eq("user_id", user.id).order("position"),
+      database.from("resume_templates").select("id,source_text").eq("user_id", user.id).eq("id", profileRow.resume_template_id).maybeSingle(),
+      db.from("generated_resumes").select("status,updated_at").eq("user_id", user.id).eq("job_id", job).maybeSingle(),
+    ]);
+    const source = unwrap(template);
+    if (!source) return { error: "The active PDF is unavailable. Upload your original resume again." };
+    const profile = profileSchema.parse({ identity: profileRow, preferences: prefs, entries: unwrap(entries) });
+    const original = { id: source.id as string, text: source.source_text as string };
+    const key = resumeGenerationKey(profile, posting, original);
+    const claim = await claimResume(database, { user: user.id, job }, key, unwrap(existing));
+    if (!claim) return { error: "A resume is already being generated. Check this opportunity again in a moment." };
+    try {
+      const tailored = await tailor(database, user.id, profile, posting, original).catch(() => null);
+      const document = tailored ?? materializeTemplateResume(profile, original, { additions: [] });
+      if (!await publishResume(database, claim, profileRow.revision, document, posting.company)) {
+        throw new Error("Could not publish this resume");
+      }
+      refresh();
+      return { ok: true, message: tailored ?
+        "A new resume from your uploaded PDF is ready." :
+        "Your uploaded PDF is ready. Scout couldn’t check for optional profile additions." };
+    } catch {
+      await database.from("generated_resumes").update({ status: "failed", updated_at: new Date().toISOString() })
+        .eq("user_id", user.id).eq("job_id", job).eq("fingerprint", key).eq("updated_at", claim.updatedAt);
+      refresh();
+      return { error: "Could not save the new resume. Check your active template and try again." };
+    }
   }
-  const result = await admin().rpc("request_resume", { owner_id: user.id, posting_id: job });
+
+  if (prefs?.paused) return { error: "Resume automation is paused in your profile." };
+  if (!aiConfigured()) return { error: "Upload a resume template or configure an AI provider to generate resumes." };
+  const result = await database.rpc("request_resume", { owner_id: user.id, posting_id: job });
   if (result.error) return { error: "Could not queue this resume." };
   refresh();
-  return { ok: true };
+  return { ok: true, message: "Resume queued for background processing." };
 }
 
 export async function saveResume(jobId: string, versionId: string, selection: unknown) {

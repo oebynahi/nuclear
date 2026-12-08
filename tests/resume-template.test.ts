@@ -110,3 +110,55 @@ test("only safe external links are rebuilt in a copied document", async () => {
   const annotations = clean.getPage(0).node.lookup(PDFName.of("Annots"), PDFArray);
   assert.equal(annotations.size(), 1);
 });
+
+test("the active uploaded template makes earlier profile-only and replaced-template versions ineligible for preview", async () => {
+  const { resumeUsesTemplate } = await import("../lib/resume");
+  const old = demoJobs[0].version!.payload;
+  const replacement = materializeTemplateResume(profile, source, { additions: [] });
+  assert.equal(resumeUsesTemplate(old, source.id), false);
+  assert.equal(resumeUsesTemplate(replacement, "10000000-0000-4000-8000-000000000099"), false);
+  assert.equal(resumeUsesTemplate(replacement, source.id), true);
+  assert.equal(resumeUsesTemplate(old, undefined), true);
+});
+
+test("an on-demand request can take a queued generation and both generation paths use an exclusive claim", async () => {
+  const { claimResume, generationInProgress, publishResume } = await import("../lib/resume-generation");
+  const target = { user: "test-user", job: "test-job" };
+  const current = { status: "queued", updated_at: "2026-12-01T00:00:00.000Z" };
+  const recent = { status: "generating", updated_at: new Date().toISOString() };
+  const conditions: unknown[] = [];
+  let update: unknown;
+  let publish: unknown;
+  const db = {
+    from: () => ({
+      update: (value: unknown) => {
+        update = value;
+        const query = {
+          eq: (field: string, data: unknown) => {
+            conditions.push([field, data]);
+            return query;
+          },
+          select: async () => ({ data: [{ job_id: target.job }], error: null }),
+        };
+        return query;
+      },
+    }),
+    rpc: async (_name: string, value: unknown) => {
+      publish = value;
+      return { data: true, error: null };
+    },
+  } as unknown as Database;
+
+  assert.equal(generationInProgress(recent), true);
+  assert.equal(await claimResume(db, target, "key", recent), null);
+  const claim = await claimResume(db, target, "key", current);
+  assert.ok(claim);
+  assert.deepEqual(update, { status: "generating", fingerprint: "key", requested: false, updated_at: claim.updatedAt });
+  assert.deepEqual(conditions, [["user_id", target.user], ["job_id", target.job], ["updated_at", current.updated_at]]);
+  const document = materializeTemplateResume(profile, source, { additions: [] });
+  assert.equal(await publishResume(db, claim, "current-revision", document, "Example"), true);
+  assert.deepEqual(publish, {
+    owner_id: target.user, posting_id: target.job, generation_key: "key", expected_revision: "current-revision",
+    document, notice: "Your Example resume is ready to review.",
+  });
+});

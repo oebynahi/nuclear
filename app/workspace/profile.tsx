@@ -12,11 +12,12 @@ const lists = [
   ["roles", "Target roles"], ["industries", "Industries"], ["locations", "Preferred locations"], ["authorized_countries", "Countries where you can work"],
 ] as const;
 
-export function ProfileForm({ profile, template, onboarding, demo, onSaved }: {
-  profile: Profile; template?: ResumeTemplateSummary | null; onboarding: boolean; demo?: boolean; onSaved: (profile: Profile) => void;
+export function ProfileForm({ profile, template, templateError, onboarding, demo, onSaved }: {
+  profile: Profile; template?: ResumeTemplateSummary | null; templateError?: string; onboarding: boolean; demo?: boolean; onSaved: (profile: Profile) => void;
 }) {
   const [draft, setDraft] = useState(profile);
   const [feedback, setFeedback] = useState("");
+  const [uploadFeedback, setUploadFeedback] = useState("");
   const [pendingTemplate, setPendingTemplate] = useState<ResumeTemplateSummary | null>();
   const currentTemplate = pendingTemplate === undefined ? template : pendingTemplate;
   const [busy, setBusy] = useState(false);
@@ -33,14 +34,14 @@ export function ProfileForm({ profile, template, onboarding, demo, onSaved }: {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       setBusy(true);
-      setFeedback("");
+      setUploadFeedback("");
       try {
         const result = await importPdf(form);
         if (!result.template) {
-          setFeedback(result.error ?? "Upload failed.");
+          setUploadFeedback(result.error ?? "Upload failed.");
           return;
         }
-        setPendingTemplate(result.template);
+        setPendingTemplate(result.active ? undefined : result.template);
         if (result.draft) {
           const imported = result.draft;
           setDraft(previous => ({
@@ -49,20 +50,25 @@ export function ProfileForm({ profile, template, onboarding, demo, onSaved }: {
           setFactDraft(previous => Object.fromEntries(kinds.map(kind => [kind,
             [...new Set([...previous[kind].split("\n"), ...imported.entries.filter(entry => entry.kind === kind).map(entry => entry.content)])].filter(Boolean).join("\n")])));
         }
-        setFeedback(`${result.notice ? result.notice + " " : ""}Save your profile to use this PDF as your resume template.`);
-      } catch { setFeedback("The import could not be completed."); }
+        const nextStep = result.active
+          ? "This PDF is now your active template. Open a listing and choose Create from uploaded PDF."
+          : "Save your profile to activate this PDF.";
+        setUploadFeedback(`${nextStep}${result.notice ? " " + result.notice : ""}`);
+      } catch { setUploadFeedback("The import could not be completed."); }
       finally { setBusy(false); }
     }}>
       <div className="tool-icon"><FileUp size={20} /></div>
       <div><h2>Resume template</h2><p>Scout preserves the pages you upload and adds relevant profile details only when needed.</p>
-        {currentTemplate && <p className="template-file"><b>{currentTemplate.filename}</b>{pendingTemplate !== undefined && " · Save to use this file"}</p>}
+        {currentTemplate && <p className="template-file"><b>{currentTemplate.filename}</b>{pendingTemplate === undefined ? " · Active template" : " · Save to activate"}</p>}
+        {!currentTemplate && !demo && !templateError && <p>No active PDF. Upload your original resume here.</p>}
         {currentTemplate && <button type="button" className="text-button" disabled={busy} onClick={() => {
           setPendingTemplate(null);
-          setFeedback("Save your profile to remove the template from future resumes.");
+          setUploadFeedback("Save your profile to remove the template from future resumes.");
         }}>Remove template</button>}
       </div>
-      <input aria-label="PDF resume" type="file" name="resume" accept=".pdf,application/pdf" required disabled={demo || busy} />
-      <button className="secondary" disabled={demo || busy}>{currentTemplate ? "Replace PDF" : "Upload PDF"}</button>
+      <input aria-label="PDF resume" type="file" name="resume" accept=".pdf,application/pdf" required disabled={demo || busy || Boolean(templateError)} />
+      <button className="secondary" disabled={demo || busy || Boolean(templateError)}>{currentTemplate ? "Replace PDF" : "Upload PDF"}</button>
+      {(templateError || uploadFeedback) && <p role="status" className="feedback upload-feedback">{templateError ?? uploadFeedback}</p>}
     </form>
     <form onSubmit={async event => {
       event.preventDefault();
