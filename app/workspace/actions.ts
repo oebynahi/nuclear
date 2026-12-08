@@ -9,7 +9,7 @@ import { authenticated } from "../../lib/session";
 import { aiConfigured, extractResume, tailor } from "../../lib/ai";
 import { isClosed, profileSchema, resumeSchema, type Posting } from "../../lib/domain";
 import { editResume, materializeTemplateResume } from "../../lib/resume";
-import { prepareResumeTemplate } from "../../lib/resume-template";
+import { prepareResumeTemplate, ResumeTemplateInputError } from "../../lib/resume-template";
 import { claimResume, publishResume, resumeGenerationKey } from "../../lib/resume-generation";
 
 const idSchema = z.uuid();
@@ -48,8 +48,12 @@ export async function importPdf(form: FormData) {
   let parsed: Awaited<ReturnType<typeof prepareResumeTemplate>>;
   try {
     parsed = await prepareResumeTemplate(bytes);
-  } catch {
-    return { error: "Choose a text-based PDF resume with up to 10 pages." };
+  } catch (error) {
+    if (error instanceof ResumeTemplateInputError) return { error: error.message };
+    console.error("resume_template_processing_failed", {
+      reason: error instanceof Error && /fake worker|DOMMatrix/i.test(error.message) ? "pdf_runtime_unavailable" : "unexpected_pdf_error",
+    });
+    return { error: "Scout hit an error while reading your PDF. Try again shortly." };
   }
   const filename = file.name.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 200) || "Resume.pdf";
   const database = admin();

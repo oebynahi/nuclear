@@ -6,7 +6,7 @@ import { demoJobs, demoProfile } from "../lib/demo";
 import { tailor } from "../lib/ai";
 import type { Database } from "../lib/database";
 import { editResume, materializeTemplateResume, profileWithResumeEvidence, templateFacts } from "../lib/resume";
-import { prepareResumeTemplate, renderTemplateResume } from "../lib/resume-template";
+import { prepareResumeTemplate, renderTemplateResume, ResumeTemplateInputError } from "../lib/resume-template";
 
 const sourceId = "10000000-0000-4000-8000-000000000020";
 const profile = { ...demoProfile, entries: [
@@ -161,4 +161,16 @@ test("an on-demand request can take a queued generation and both generation path
     owner_id: target.user, posting_id: target.job, generation_key: "key", expected_revision: "current-revision",
     document, notice: "Your Example resume is ready to review.",
   });
+});
+
+test("unsupported page counts and image-only PDFs get distinct import errors", async () => {
+  const long = await PDFDocument.create();
+  for (let page = 0; page < 11; page++) long.addPage();
+  await assert.rejects(prepareResumeTemplate(await long.save()), (error: unknown) =>
+    error instanceof ResumeTemplateInputError && /between 1 and 10 pages/.test(error.message));
+
+  const blank = await PDFDocument.create();
+  blank.addPage().drawRectangle({ x: 20, y: 20, width: 50, height: 30 });
+  await assert.rejects(prepareResumeTemplate(await blank.save()), (error: unknown) =>
+    error instanceof ResumeTemplateInputError && /too little selectable text/.test(error.message));
 });

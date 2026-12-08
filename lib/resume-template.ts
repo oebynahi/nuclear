@@ -1,9 +1,11 @@
-import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from "pdf-lib";
+import { EncryptedPDFError, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from "pdf-lib";
 import type { Resume } from "./domain";
 
 const pageLimit = 10;
 const black = rgb(0.1, 0.1, 0.1);
 const name = (key: string) => PDFName.of(key);
+
+export class ResumeTemplateInputError extends Error {}
 
 function safeLinks(page: ReturnType<PDFDocument["getPage"]>) {
   const annotations = page.node.Annots();
@@ -29,12 +31,20 @@ function safeLinks(page: ReturnType<PDFDocument["getPage"]>) {
 }
 
 async function cleanTemplate(bytes: Uint8Array) {
-  const original = await PDFDocument.load(bytes);
+  const original = await PDFDocument.load(bytes).catch(error => {
+    throw new ResumeTemplateInputError(error instanceof EncryptedPDFError
+      ? "This PDF is password protected. Upload an unlocked copy."
+      : "Scout couldn’t open this PDF. Export a fresh copy and upload it again.");
+  });
   const pages = original.getPages();
-  if (!pages.length || pages.length > pageLimit) throw new Error("PDF page limit");
+  if (!pages.length || pages.length > pageLimit) {
+    throw new ResumeTemplateInputError(`Upload a PDF with between 1 and ${pageLimit} pages.`);
+  }
   const links = pages.map(page => {
     const { width, height } = page.getSize();
-    if (width < 200 || height < 200 || width > 2000 || height > 2000) throw new Error("Unsupported PDF dimensions");
+    if (width < 200 || height < 200 || width > 2000 || height > 2000) {
+      throw new ResumeTemplateInputError("This PDF uses an unsupported page size. Export it on Letter or A4 paper.");
+    }
     const retained = safeLinks(page);
     page.node.delete(name("Annots"));
     page.node.delete(name("AA"));
@@ -80,22 +90,27 @@ async function measurePageInk(png: Uint8Array) {
 
 export async function prepareResumeTemplate(bytes: Uint8Array) {
   const clean = await cleanTemplate(bytes);
+  const { CanvasFactory } = await import("pdf-parse/worker");
   const { PDFParse } = await import("pdf-parse");
-  const parser = new PDFParse({ data: clean.bytes.slice(), isEvalSupported: false });
+  const parser = new PDFParse({ data: clean.bytes.slice(), isEvalSupported: false, CanvasFactory });
   try {
     const result = await parser.getText();
     const text = result.pages.map(page => page.text.trim()).filter(Boolean).join("\n").trim().slice(0, 30_000);
-    if (text.replace(/\s/g, "").length < 25) throw new Error("Resume has too little selectable text");
+    if (text.replace(/\s/g, "").length < 25) {
+      throw new ResumeTemplateInputError("This PDF has too little selectable text. Export it from your editor or use OCR on a scanned copy.");
+    }
     const last = clean.document.getPage(clean.document.getPageCount() - 1);
     const crop = last.getCropBox();
     const media = last.getMediaBox();
     let layout = { blankRatio: 0, leftMargin: 0.08 };
     if (last.getRotation().angle === 0 && crop.x === 0 && crop.y === 0 &&
         media.x === 0 && media.y === 0 && crop.width === media.width && crop.height === media.height) {
-      const screenshot = await parser.getScreenshot({
+      layout = await parser.getScreenshot({
         partial: [result.total], desiredWidth: 480, imageDataUrl: false,
-      }).catch(() => undefined);
-      if (screenshot?.pages[0]?.data.length) layout = await measurePageInk(screenshot.pages[0].data);
+      }).then(screenshot => {
+        const image = screenshot.pages[0]?.data;
+        return image?.length ? measurePageInk(image) : layout;
+      }).catch(() => layout);
     }
     return { bytes: clean.bytes, text, ...layout };
   } finally {
