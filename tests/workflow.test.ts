@@ -48,7 +48,7 @@ test("matching ranks evidence, reports gaps, and blocks explicit eligibility con
   const match = matchPosting({
     ...demoProfile, preferences: { ...demoProfile.preferences, enrollment: "not_enrolled", needs_sponsorship: "yes" },
   }, job);
-  assert.ok(match.score >= 70 && match.score <= 100);
+  assert.ok(match.score < 70);
   assert.equal(match.conflicts.length, 3);
   assert.ok(match.gaps.some(gap => gap.includes("Kubernetes")));
   assert.equal(qualifies(match, 1), false);
@@ -222,4 +222,23 @@ test("tailoring prioritizes the home province ahead of out-of-region jobs", () =
   assert.ok(priority("Calgary, AB") > priority("Toronto, ON"));
   assert.ok(priority("Calgary, AB") > priority("Arlington, TX"));
   assert.equal(priority("Remote (United States)", "remote"), 0);
+});
+
+
+test("two documented requirements and three missing tools score around 80 without filler credit", () => {
+  const profile = { ...demoProfile, preferences: { ...demoProfile.preferences, roles: [], industries: [] },
+    entries: [{ kind: "experience" as const, position: 0, content: "Built React apps in TypeScript." },
+      { kind: "projects" as const, position: 0, content: "May take time to work on that part of an app with Python." }] };
+  const job = { ...demoJobs[0], location: "Toronto, ON", required: ["React and TypeScript"],
+    preferred: ["Webpack, Babel and Sass"], description: "Our team may take time to work on that part of an app with Python." };
+  const result = matchPosting(profile, job);
+  assert.equal(result.score, 85);
+  assert.deepEqual(result.gaps.filter(line => line.startsWith("Missing")), ["Missing preferred skill: Webpack", "Missing preferred skill: Babel", "Missing preferred skill: Sass"]);
+  assert.ok(result.explanation.includes("Experience overlaps on React, TypeScript."));
+  assert.ok(!result.explanation.some(line => line.startsWith("Projects overlap")));
+  const mandatory = matchPosting(profile, { ...job, required: [...job.required, ...job.preferred], preferred: [] });
+  assert.equal(mandatory.score, 79);
+  const remote = { ...profile, preferences: { ...profile.preferences, arrangement: "remote" as const } };
+  assert.ok(matchPosting(remote, { ...job, description: "Employees must attend the office three days a week." }).score <
+    matchPosting(remote, job).score);
 });

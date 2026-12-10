@@ -234,6 +234,8 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
                     <button className="job-name" onClick={() => { setMessage(""); setSelection(job.id); }}>
                       <b>{job.title}</b><span>{job.company}<i />{job.location}</span>
                       <small>{view === "applied" && job.statusUpdatedAt ? `Applied ${date(job.statusUpdatedAt)}` : [arrangementName(job.arrangement), (sort === "posted" ? (job.posted_at ? `Posted ${date(job.posted_at)}` : "Posting date unavailable") : `Discovered ${date(job.discovered_at)}`)].filter(Boolean).join(" · ")}</small>
+                      {job.gaps.filter(gap => /^(Missing (required|preferred) skill:|Verify requirement:|Verify preferred qualification:)/.test(gap)).map(gap =>
+                        <small className="qualification-gap" key={gap}>{gap}</small>)}
                     </button>
                     <span className={`score ${job.score >= 85 ? "high" : ""}`}>{job.score}%</span>
                     <Badge job={job} template={template} />

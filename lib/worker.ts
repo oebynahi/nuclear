@@ -183,7 +183,7 @@ async function processCandidates() {
       const existing = new Map(resumes.map(resume => [resume.job_id, resume]));
       const skipped = new Set(applications.filter(application => ["applied", "dismissed"].includes(application.status)).map(application => application.job_id));
       const ranked = jobs.map(job => {
-        const fingerprint = hash(["match-breakdown-v3", identity.revision, job.content_hash]);
+        const fingerprint = hash(["match-qualifications-v4", identity.revision, job.content_hash]);
         const cached = previous.get(job.id);
         const match = cached?.fingerprint === fingerprint ? {
           score: cached.score, explanation: cached.explanation, conflicts: cached.conflicts, gaps: cached.gaps,

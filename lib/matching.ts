@@ -1,27 +1,53 @@
 import type { Match, Posting, Profile } from "./domain";
+import { qualificationTerms } from "./qualification-terms";
 import { preferredLocationScore } from "./location";
 
 const words = (value: string) => value.toLowerCase().match(/[a-z][a-z0-9+#.]*/g)?.map(word => word.replace(/\.$/, "")) ?? [];
-const common = new Set(["and","for","the","are","with","from","using","have","will","you","our","intern","internship","internships","work","team","working","role","year","years","skills","strong","including","experience","knowledge","ability","preferred","required","degree","bachelor","masters","student","currently","enrolled","must","related","field","understanding","excellent","familiarity"]);
+const common = new Set(["may","to","an","that","on","of","time","in","at","as","by","or","be","is","it","we","can","and","for","the","are","with","from","using","have","will","you","our","intern","internship","internships","work","team","working","role","year","years","skills","strong","including","experience","knowledge","ability","preferred","required","degree","bachelor","masters","student","currently","enrolled","must","related","field","understanding","excellent","familiarity"]);
 const meaningful = (value: string) => [...new Set(words(value).filter(word => word.length > 1 && !common.has(word)))];
 const intersect = (left: string[], right: Set<string>) => left.filter(word => right.has(word));
-const ratio = (got: number, expected: number) => expected ? Math.min(got / expected, 1) : 0.5;
 const contains = (haystack: string, needle: string) => {
   const normalized = ` ${words(haystack).join(" ")} `;
   const term = words(needle).join(" ");
   return Boolean(term && normalized.includes(` ${term} `));
 };
 
+// Keep unfamiliar product names from explicit qualification lists. Free-form
+// prose still goes through the concrete-term vocabulary.
+function listedTerms(text: string) {
+  const terms = new Set(qualificationTerms(text));
+  for (const line of text.split("\n")) {
+    const list = line.replace(/^(?:experience with|knowledge of|proficiency in|required skills|preferred skills|tools)[:\s]+/i, "");
+    for (const item of list.split(/,|;|\s+and\s+/i)) {
+      const name = item.trim().replace(/[.!:]$/, "");
+      if (/^[A-Z][A-Za-z0-9.+#-]{1,39}$/.test(name) && meaningful(name).length &&
+          !qualificationTerms(name).length && !/^(?:None|Optional|Mandatory|Qualifications|Requirements|Tools)$/i.test(name))
+        terms.add(name);
+    }
+  }
+  return [...terms];
+}
+
 export function matchPosting(profile: Profile, job: Posting): Match {
   const { preferences: prefs, entries } = profile;
   const evidence = (kind: string) => entries.filter(entry => entry.kind === kind).map(entry => entry.content);
   const context = [job.title, ...job.required, ...job.preferred, job.description].join("\n");
-  const vocabulary = new Set(meaningful(context));
-  const skills = evidence("skills").filter(skill => contains(context, skill));
-  const experience = intersect(meaningful(evidence("experience").join(" ")), vocabulary);
-  const projects = intersect(meaningful(evidence("projects").join(" ")), vocabulary);
-  const education = intersect(meaningful(evidence("education").join(" ")), vocabulary);
-  const profileTerms = new Set(meaningful(entries.map(entry => entry.content).join(" ")));
+  const sentences = job.description.split(/\n|(?<=[.!?])\s+/);
+  const preferredCue = /\b(preferred|nice to have|bonus|a plus)\b/i;
+  const requiredText = [...job.required, ...sentences.filter(line => !preferredCue.test(line) &&
+    /\b(must|required|proficien(?:t|cy)|experience with|knowledge of)\b/i.test(line))].join("\n");
+  const required = listedTerms(requiredText);
+  const preferred = listedTerms([...job.preferred, ...sentences.filter(line => preferredCue.test(line))].join("\n"))
+    .filter(term => !required.includes(term));
+  const requested = new Set([...required, ...preferred]);
+  const extraTerms = [...requested].filter(term => !qualificationTerms(term).length);
+  const evidenceTerms = (text: string) => [...qualificationTerms(text), ...extraTerms.filter(term => contains(text, term))];
+  const documented = new Set(evidenceTerms(entries.map(entry => entry.content).join("\n")));
+  const overlap = (kind: string) => intersect(evidenceTerms(evidence(kind).join("\n")), requested);
+  const skills = overlap("skills");
+  const experience = overlap("experience");
+  const projects = overlap("projects");
+  const education = overlap("education");
   const titleTerms = new Set(meaningful(job.title));
   const roles = prefs.roles.filter(role => intersect(meaningful(role), titleTerms).length);
   const industries = prefs.industries.filter(industry => contains(context, industry));
@@ -42,11 +68,13 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   const mandatory = [...job.required, ...job.description.split(/\n|(?<=[.!?])\s+/).filter(line =>
     /\b(must|required|only|cannot|unable|not (?:provide|offer))\b/i.test(line))];
   const requirements = [...mandatory, job.description].join("\n");
-  const attendance = job.description.match(/[^.!?\n]{0,45}\b(?:[1-5]|one|two|three|four|five) days? (?:per |a |each )?week[^.!?\n]{0,60}/i)?.[0];
-  if (attendance && /office|on[ -]?site|in[ -]person/i.test(attendance)) {
-    gaps.push(`Office attendance: ${attendance.trim()}.`);
-    if (prefs.arrangement === "remote" && /must|required|minimum|at least/i.test(attendance))
-      conflicts.push("The stated office attendance requirement conflicts with your remote preference.");
+  const attendance = [...job.required, ...sentences].find(line =>
+    /\b(?:office|on[ -]?site|in[ -]person)\b/i.test(line) &&
+    /(?:\b(?:[1-5]|one|two|three|four|five) days? (?:per |a |each )?week|mandatory|required|must attend|must work)/i.test(line) &&
+    !/optional|not required|no mandatory/i.test(line));
+  if (attendance) {
+    gaps.push(`Office attendance: ${attendance.trim()}`);
+    if (prefs.arrangement === "remote") conflicts.push("The stated office attendance requirement conflicts with your remote preference.");
   }
   const enrollmentRequired = mandatory.some(line =>
     !/\b(?:not (?:currently )?enrolled|no enrollment required|enrollment (?:is )?not required)\b/i.test(line) &&
@@ -72,13 +100,18 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   const startDate = requirements.match(/\b(?:start|begin)(?:\s+(?:on|by|date))?\s*[:–-]?\s*(\d{4}-\d{2}-\d{2})\b/i)?.[1];
   if (startDate && prefs.availability && prefs.availability > startDate) conflicts.push(`The required start date is ${startDate}.`);
 
-  const unsupported = (line: string) => {
-    const terms = meaningful(line);
-    return terms.length > 0 && intersect(terms, profileTerms).length / terms.length < 0.4;
-  };
-  gaps.push(...job.required.filter(unsupported).slice(0, 3).map(line => `Verify requirement: ${line}`));
-  gaps.push(...job.preferred.filter(unsupported).slice(0, 2).map(line => `Preferred qualification to review: ${line}`));
-
+  const missingRequired = required.filter(term => !documented.has(term));
+  const missingPreferred = preferred.filter(term => !documented.has(term));
+  gaps.push(...missingRequired.map(term => `Missing required skill: ${term}`),
+    ...missingPreferred.map(term => `Missing preferred skill: ${term}`));
+  const profileText = entries.map(entry => entry.content).join(" ");
+  for (const line of job.required) {
+    if (!listedTerms(line).length && !/enroll|sponsor|authori[sz]|office|start date/i.test(line) && !contains(profileText, line))
+      gaps.push(`Verify requirement: ${line}`);
+  }
+  for (const line of job.preferred) {
+    if (!listedTerms(line).length && !contains(profileText, line)) gaps.push(`Verify preferred qualification: ${line}`);
+  }
   const termPattern = /\b(spring|summer|fall|autumn|winter)\s+(20\d{2})\b/gi;
   const termKey = (term: string) => term.toLowerCase().replace("autumn", "fall").replace(/\s+/g, " ");
   const offeredTerms = [...job.title.matchAll(termPattern)].map(m => termKey(m[0]));
@@ -88,17 +121,22 @@ export function matchPosting(profile: Profile, job: Posting): Match {
   if (useTerm && !termMatch) gaps.push(offeredTerms.length ?
     `Listed internship term: ${offeredTerms.join(" / ")}. Your preference: ${prefs.term}.` : "The posting title does not specify an internship term.");
   const components: [string, number, number][] = [
-    [`Documented skills (${skills.length} matching)`, prefs.locations.length ? 25 : 30, ratio(skills.length, 3)],
-    [`Experience (${experience.length} shared terms)`, 15, ratio(experience.length, 4)],
-    [`Projects (${projects.length} shared terms)`, 15, ratio(projects.length, 4)],
-    [`Education (${education.length} shared terms)`, 10, ratio(education.length, 2)],
     ["Internship term", useTerm ? 5 : 0, useTerm && !offeredTerms.length ? 0.5 : Number(termMatch)],
-    ["Preferred role", useTerm ? 10 : 15, prefs.roles.length ? Number(Boolean(roles.length)) : 0.5],
-    ["Preferred industry", 5, prefs.industries.length ? Number(Boolean(industries.length)) : 0.5],
-    ["Location preference", prefs.locations.length ? 10 : 5, prefs.locations.length ? location : 0.5],
+    ["Preferred role", useTerm ? 10 : 15, prefs.roles.length ? Number(Boolean(roles.length)) : 1],
+    ["Preferred industry", 5, prefs.industries.length ? Number(Boolean(industries.length)) : 1],
+    ["Location preference", prefs.locations.length ? 10 : 5, prefs.locations.length ? location : 1],
     ["Work arrangement", 5, Number(arrangement)],
   ];
-  const score = Math.round(components.reduce((sum, [, weight, fraction]) => sum + weight * fraction, 0));
+  // An unmet qualification costs points once, regardless of how many sections mention it.
+  const preferenceLoss = components.reduce((sum, [, weight, fraction]) => sum + weight * (1 - fraction), 0);
+  const knownEvidence = [...documented].some(term => requested.has(term));
+  const contextEvidence = qualificationTerms(context).some(term => documented.has(term));
+  const eligibilityEvidence = (enrollmentRequired && prefs.enrollment === "enrolled") ||
+    (country && prefs.authorized_countries.length && !conflicts.some(line => line.includes("authorization")));
+  const base = knownEvidence || eligibilityEvidence ? 100 : contextEvidence ? 90 : 60;
+  const unconfirmed = gaps.filter(line => /^(Confirm |Verify requirement:|Verify preferred qualification:)/.test(line)).length;
+  const score = Math.max(0, Math.round(base - preferenceLoss - 7 * missingRequired.length -
+    5 * missingPreferred.length - 10 * conflicts.length - 2 * unconfirmed));
   for (const [label, weight, fraction] of components) {
     if (weight && fraction < 1) gaps.push(`${label} earned ${Number((weight * fraction).toFixed(2))} of ${weight} points.`);
   }
