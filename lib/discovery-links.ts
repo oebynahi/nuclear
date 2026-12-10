@@ -5,7 +5,7 @@ const ats = ["boards.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.
 function permitted(url: URL) {
   const custom = (process.env.EMPLOYER_APPLY_HOSTS ?? "").toLowerCase().split(",").map(host => host.trim()).filter(Boolean);
   return url.protocol === "https:" && !url.port && !url.username && !url.password &&
-    ((url.hostname === "app.careerpuck.com" && url.pathname.startsWith("/job-board/lyft/job/")) || ats.includes(url.hostname) || url.hostname.endsWith(".myworkdayjobs.com") || custom.includes(url.hostname));
+    ((url.hostname === "atoz.amazon" && /^\/en-us\/jobs\/job\/\d+\/?$/.test(url.pathname)) || (["amazon.jobs", "www.amazon.jobs"].includes(url.hostname) && /^\/en\/jobs\/\d+\//.test(url.pathname)) || (url.hostname === "app.careerpuck.com" && url.pathname.startsWith("/job-board/lyft/job/")) || ats.includes(url.hostname) || url.hostname.endsWith(".myworkdayjobs.com") || custom.includes(url.hostname));
 }
 
 export async function verifyApplication(job: Discovered, request = fetch) {
@@ -75,4 +75,22 @@ export function canadianDirectoryBoards(data: unknown): Board[] {
     if (board) boards.set(boardKey(board), { ...board, company: row.company.slice(0, 150), canadaOnly: true });
   }
   return [...boards.values()];
+}
+
+// Jobright publishes SWE job titles with Jobright links. Match employer names
+// against known public ATS boards before fetching any listing details.
+export function internListBoards(markdown: string, known: Board[], canadaOnly: boolean): Board[] {
+  const normalize = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const employers = new Set<string>();
+  let company = "";
+  for (const line of markdown.split("\n")) {
+    if (!line.startsWith("|")) { company = ""; continue; }
+    const [, employer, job, location] = line.split("|");
+    if (!location || !job?.includes("https://jobright.ai/jobs/info/")) continue;
+    if (employer.trim() !== "↳") company = employer.match(/\[([^\]]+)\]\(/)?.[1] ?? "";
+    if (company && (!canadaOnly || /\bcanada\b/i.test(location))) employers.add(normalize(company));
+  }
+  const catalog: Board[] = [...known, { provider: "amazon", slug: "canada-swe", company: "Amazon" }];
+  const matches = catalog.filter(board => employers.has(normalize(board.company)));
+  return [...new Map(matches.map(board => [boardKey(board), { ...board, canadaOnly }])).values()];
 }

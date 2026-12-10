@@ -1,4 +1,4 @@
-import { canadianDirectoryBoards, directoryBoards, verifyApplication } from "./discovery-links";
+import { internListBoards, canadianDirectoryBoards, directoryBoards, verifyApplication } from "./discovery-links";
 import { Queue, Worker } from "bullmq";
 import { setTimeout as delay } from "node:timers/promises";
 import { admin, env, intEnv, pages, unwrap } from "./database";
@@ -60,11 +60,13 @@ async function discovery() {
     const configuredBoards = boardsFromEnv(process.env, canada);
     boards = configuredBoards;
     if (process.env.DISCOVER_EMPLOYERS !== "false") {
+      const known = [...configuredBoards];
       if (canada || process.env.JOB_BOARD_PRESET === "canada") {
         try {
           const response = await fetch("https://raw.githubusercontent.com/seun-ipaye/frogg-canadian-internships/main/listings.json", { signal: AbortSignal.timeout(15000) });
           if (!response.ok) throw new Error("Canadian directory unavailable");
           const employers = canadianDirectoryBoards(await response.json()).filter(board => !configuredBoards.some(existing => boardKey(existing) === boardKey(board)));
+          known.push(...employers);
           const client = await queue.client;
           const offset = Number(await client.get(queue.toKey("canada-board-offset")) ?? 0);
           const count = Math.min(6, employers.length);
@@ -78,6 +80,7 @@ async function discovery() {
           { signal: AbortSignal.timeout(15000) });
         if (!directory.ok) throw new Error("Directory unavailable");
         const candidates = directoryBoards(await directory.text());
+        known.push(...candidates);
         const limit = intEnv("DISCOVERED_BOARD_LIMIT", 12, 1, 60);
         const pinned = candidates.slice(0, Math.floor(limit / 2));
         const pool = candidates.slice(pinned.length);
@@ -96,6 +99,23 @@ async function discovery() {
         }
         boards = [...new Map([...found, ...configuredBoards].map(board => [boardKey(board), board])).values()];
       } catch { report("employer_directory_unavailable"); }
+      try {
+        const response = await fetch("https://raw.githubusercontent.com/jobright-ai/2026-Software-Engineer-Internship/master/README.md",
+          { signal: AbortSignal.timeout(15000) });
+        if (!response.ok) throw new Error("Intern List SWE feed unavailable");
+        const candidates = internListBoards(await response.text(), known, canada || process.env.JOB_BOARD_PRESET === "canada");
+        const additional = candidates.filter(board => !boards.some(existing => boardKey(existing) === boardKey(board)));
+        const client = await queue.client;
+        const offset = Number(await client.get(queue.toKey("intern-list-offset")) ?? 0);
+        const count = Math.min(6, additional.length);
+        const selected = Array.from({ length: count }, (_, i) => additional[(offset + i) % additional.length]);
+        if (count) {
+          await client.hset(queue.toKey("recent-directory-boards"), Object.fromEntries(selected.map(board => [sourceKey(board), Date.now()])));
+          await client.set(queue.toKey("intern-list-offset"), offset + count);
+          boards.push(...selected);
+        }
+        report("intern_list_discovery", { resolvedBoards: candidates.length, additionalBoards: count });
+      } catch { report("intern_list_unavailable"); }
     }
     for (const board of boards) {
       const source = sourceKey(board);

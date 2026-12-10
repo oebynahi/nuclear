@@ -6,7 +6,7 @@ import type { Posting } from "./domain";
 
 const boardSchema = z.object({
   canadaOnly: z.boolean().optional(),
-  provider: z.enum(["greenhouse", "lever", "ashby", "smartrecruiters", "workday"]),
+  provider: z.enum(["greenhouse", "lever", "ashby", "smartrecruiters", "workday", "amazon"]),
   slug: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i), company: z.string().trim().min(1).max(150),
 });
 export type Board = z.infer<typeof boardSchema>;
@@ -87,6 +87,13 @@ function normalize(row: Candidate, company: string): Discovered | null {
 }
 
 const providers: Record<Exclude<Board["provider"], "workday">, { url: (slug: string) => string; parse: (value: unknown) => Candidate[] }> = {
+  amazon: {
+    url: () => "https://www.amazon.jobs/en/search.json?base_query=software+intern&normalized_country_code%5B%5D=CAN&result_limit=100",
+    parse: raw => records.parse(get(raw, "jobs")).filter(row => row.country_code === "CAN" && /^\/en\/jobs\/\d+\//.test(str(row.job_path))).map(row => ({
+      external_id: row.id_icims ?? row.id, title: row.title, html: [row.description, row.basic_qualifications, row.preferred_qualifications].map(str).join("<br>"),
+      location: str(row.location) + ", Canada", url: "https://www.amazon.jobs" + str(row.job_path), posted: row.posted_date,
+    })),
+  },
   smartrecruiters: {
     url: slug => `https://api.smartrecruiters.com/v1/companies/${slug}/postings`,
     parse: raw => records.parse(get(raw, "content")).map(row => ({
@@ -170,6 +177,18 @@ export async function discover(board: Board, request = fetch) {
     throw new BoardError(response.status, Number.isFinite(seconds) ? Math.max(0, seconds) : 0);
   }
   let payload = await response.json();
+  if (board.provider === "amazon") {
+    const total = z.number().int().min(0).max(2000).parse(get(payload, "hits"));
+    const rows = records.parse(get(payload, "jobs"));
+    while (rows.length < total) {
+      const page = await request(provider.url(board.slug) + "&offset=" + rows.length, { redirect: "error", signal: AbortSignal.timeout(15000) });
+      if (!page.ok) throw new BoardError(page.status, 60);
+      const next = records.parse(get(await page.json(), "jobs"));
+      if (!next.length || next[0].id === rows[0]?.id) throw new Error("Incomplete Amazon search results");
+      rows.push(...next);
+    }
+    payload = { jobs: rows };
+  }
   if (board.provider === "smartrecruiters") {
     const details = [];
     for (let offset = 0; ; ) {

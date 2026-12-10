@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canadianDirectoryBoards, directoryBoards, verifyApplication } from "../lib/discovery-links";
+import { internListBoards, canadianDirectoryBoards, directoryBoards, verifyApplication } from "../lib/discovery-links";
 import { discover, type Discovered } from "../lib/providers";
 import { demoJobs, demoProfile } from "../lib/demo";
 import { isClosed } from "../lib/domain";
@@ -43,4 +43,12 @@ test("Canadian discovery rotates official employer boards with open directory en
   const live = { company: "Example", status: "open", link: "https://jobs.lever.co/example/123" };
   const boards = canadianDirectoryBoards([live, live, { ...live, status: "closed", link: "https://jobs.lever.co/other/123" }]);
   assert.deepEqual(boards, [{ company: "Example", provider: "lever", slug: "example", canadaOnly: true }]);
+});
+
+
+test("Intern List picks Canadian SWE employers including repeated company rows", () => {
+  const rows = "| **[Amazon](https://amazon.com)** | [Intern](https://jobright.ai/jobs/info/1) | Seattle, USA |\n" +
+    "| ↳ | [Intern](https://jobright.ai/jobs/info/2) | Vancouver, Canada |";
+  assert.deepEqual(internListBoards(rows, [], true), [{ provider: "amazon", slug: "canada-swe", company: "Amazon", canadaOnly: true }]);
+  assert.deepEqual(internListBoards(rows.split("\n")[0], [], true), []);
 });
