@@ -67,7 +67,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
   const router = useRouter();
   const [view, setView] = useState<View>(onboarding ? "profile" : "overview");
   const [selectedTab, setTab] = useState<string>();
-  const [sort, setSort] = useState("recent");
+  const [sort, setSort] = useState("posted");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -151,7 +151,9 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
     (tab !== "New this week" || Date.parse(job.discovered_at) >= recentCutoff) &&
     (tab !== locationTab || preferredLocationScore(job.location, job.arrangement, locations) > 0))
     .sort((left, right) => view === "applied" ? (right.statusUpdatedAt ?? "").localeCompare(left.statusUpdatedAt ?? "") :
-      sort === "recent" ? right.discovered_at.localeCompare(left.discovered_at) : right.score - left.score);
+      sort === "score" ? right.score - left.score :
+      (sort === "posted" ? (Date.parse(right.posted_at ?? "") || -Infinity) - (Date.parse(left.posted_at ?? "") || -Infinity) : 0) ||
+      right.discovered_at.localeCompare(left.discovered_at));
   const displayJobs = view === "overview" ? filtered.slice(0, 6) : filtered;
 
   return <div className="shell">
@@ -222,7 +224,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
                     <button className={tab === item ? "selected" : ""} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>
                   <div className="job-tools">
                     <button className="icon-button search-button" aria-label="Search opportunities" aria-expanded={search} onClick={() => { setSearch(!search); if (search) setQuery(""); }}><Search size={17} /></button>
-                    {view !== "applied" && <label className="sort-select"><select aria-label="Sort opportunities" value={sort} onChange={event => setSort(event.target.value)}><option value="score">Best match</option><option value="recent">Newest first</option></select><ChevronDown size={13} /></label>}
+                    {view !== "applied" && <label className="sort-select"><select aria-label="Sort opportunities" value={sort} onChange={event => setSort(event.target.value)}><option value="score">Best match</option><option value="posted">Recently posted</option><option value="recent">Recently discovered</option></select><ChevronDown size={13} /></label>}
                   </div>
                 </div>
                 {search && <div className="inline-search"><Search size={17} /><input autoFocus placeholder="Search role, company, or location" value={query} onChange={event => setQuery(event.target.value)} /></div>}
@@ -231,7 +233,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
                     <CompanyMark company={job.company} />
                     <button className="job-name" onClick={() => { setMessage(""); setSelection(job.id); }}>
                       <b>{job.title}</b><span>{job.company}<i />{job.location}</span>
-                      <small>{view === "applied" && job.statusUpdatedAt ? `Applied ${date(job.statusUpdatedAt)}` : [arrangementName(job.arrangement), date(job.discovered_at)].filter(Boolean).join(" · ")}</small>
+                      <small>{view === "applied" && job.statusUpdatedAt ? `Applied ${date(job.statusUpdatedAt)}` : [arrangementName(job.arrangement), (sort === "posted" ? (job.posted_at ? `Posted ${date(job.posted_at)}` : "Posting date unavailable") : `Discovered ${date(job.discovered_at)}`)].filter(Boolean).join(" · ")}</small>
                     </button>
                     <span className={`score ${job.score >= 85 ? "high" : ""}`}>{job.score}%</span>
                     <Badge job={job} template={template} />
