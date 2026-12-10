@@ -1,18 +1,19 @@
-import { directoryBoards, verifyApplication } from "./discovery-links";
+import { canadianDirectoryBoards, directoryBoards, verifyApplication } from "./discovery-links";
 import { Queue, Worker } from "bullmq";
 import { setTimeout as delay } from "node:timers/promises";
 import { admin, env, intEnv, pages, unwrap } from "./database";
 import { isClosed, profileSchema, type Posting } from "./domain";
-import { BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers";
-import { tailoringLocationPriority } from "./location";
+import { type Board, BoardError, boardKey, boardsFromEnv, discover, hash } from "./providers";
+import { preferredLocationScore, tailoringLocationPriority } from "./location";
 import { matchPosting, qualifies } from "./matching";
 import { aiConfigured, tailor, tailoringFailure } from "./ai";
 import { profileWithResumeEvidence } from "./resume";
 import { claimResume, generationInProgress, publishResume, resumeGenerationKey } from "./resume-generation";
 
 const db = admin();
-const configuredBoards = boardsFromEnv();
-let boards = configuredBoards;
+let boards = boardsFromEnv();
+// A regional scan can only confirm closures within its own coverage.
+const sourceKey = (board: Board) => board.canadaOnly ? `${boardKey(board)}:canada` : boardKey(board);
 const redis = new URL(env("REDIS_URL"));
 if (!["redis:", "rediss:"].includes(redis.protocol)) throw new Error("REDIS_URL must use redis or rediss");
 const connection = {
@@ -54,7 +55,24 @@ async function discovery() {
   let ok = 0;
   let seen = 0;
   try {
+    const preferences = await pages((from, to) => db.from("job_preferences").select("locations,user_id").eq("paused", false).order("user_id").range(from, to));
+    const canada = preferences.some(row => row.locations.some((place: string) => preferredLocationScore(place, "", ["Canada"]) > 0));
+    const configuredBoards = boardsFromEnv(process.env, canada);
+    boards = configuredBoards;
     if (process.env.DISCOVER_EMPLOYERS !== "false") {
+      if (canada || process.env.JOB_BOARD_PRESET === "canada") {
+        try {
+          const response = await fetch("https://raw.githubusercontent.com/seun-ipaye/frogg-canadian-internships/main/listings.json", { signal: AbortSignal.timeout(15000) });
+          if (!response.ok) throw new Error("Canadian directory unavailable");
+          const employers = canadianDirectoryBoards(await response.json()).filter(board => !configuredBoards.some(existing => boardKey(existing) === boardKey(board)));
+          const client = await queue.client;
+          const offset = Number(await client.get(queue.toKey("canada-board-offset")) ?? 0);
+          const count = Math.min(6, employers.length);
+          for (let i = 0; i < count; i++) configuredBoards.push(employers[(offset + i) % employers.length]);
+          await client.set(queue.toKey("canada-board-offset"), offset + count);
+          if (count) await client.hset(queue.toKey("recent-directory-boards"), Object.fromEntries(configuredBoards.slice(-count).map(board => [sourceKey(board), Date.now()])));
+        } catch { report("canadian_employer_directory_unavailable"); }
+      }
       try {
         const directory = await fetch("https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/README.md",
           { signal: AbortSignal.timeout(15000) });
@@ -80,12 +98,13 @@ async function discovery() {
       } catch { report("employer_directory_unavailable"); }
     }
     for (const board of boards) {
-      const source = boardKey(board);
+      const source = sourceKey(board);
       try {
         const results = await fetchBoard(board);
         const jobs = [];
         const uncertain: string[] = [];
         for (const job of results) {
+          if (board.canadaOnly && !preferredLocationScore(job.location, job.arrangement, ["Canada"])) continue;
           try {
             if (await verifyApplication(job)) jobs.push(job);
           } catch { uncertain.push(job.external_id); }
@@ -116,7 +135,7 @@ type ActiveJob = Posting & { id: string; discovered_at: string; job_sources: { s
 async function processCandidates() {
   const users = await pages((from, to) => db.from("job_preferences").select("*").eq("paused", false).order("user_id").range(from, to));
   const recentDirectory = process.env.DISCOVER_EMPLOYERS === "false" ? [] : Object.keys(await (await queue.client).hgetall(queue.toKey("recent-directory-boards")));
-  const sources = new Set([...boards.map(boardKey), ...recentDirectory, ...(process.env.ENABLE_DEMO_SEED === "true" ? ["demo:seed"] : [])]);
+  const sources = new Set([...boards.map(sourceKey), ...recentDirectory, ...(process.env.ENABLE_DEMO_SEED === "true" ? ["demo:seed"] : [])]);
   const jobs = (await pages<ActiveJob>((from, to) => db.from("job_postings").select("*,job_sources(source,misses,last_verified_at)").order("id").range(from, to)))
     .filter(job => {
       const activeSources = job.job_sources.filter(source => sources.has(source.source));

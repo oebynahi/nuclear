@@ -2,7 +2,7 @@ import { z } from "zod";
 import { BoardError } from "./providers";
 
 // A Workday board ID consists of tenant, data center, and case-sensitive career site.
-export async function workdayRows(slug: string, request: typeof fetch) {
+export async function workdayRows(slug: string, request: typeof fetch, canadian = false) {
   const match = /^([a-z0-9-]+)\.(wd\d+)\.([\w-]+)$/i.exec(slug);
   if (!match) throw new Error("Expected tenant.wdN.CareerSite");
   const [, tenant, shard, site] = match;
@@ -10,7 +10,7 @@ export async function workdayRows(slug: string, request: typeof fetch) {
   const base = `${origin}/wday/cxs/${tenant}/${site}`;
   const rows = new Map<string, { external_id: string; title: string; html: string; location: string; url: string; posted?: string }>();
   const list = z.object({ total: z.number(), jobPostings: z.array(z.object({ title: z.string(), externalPath: z.string() })) });
-  for (const searchText of ["intern", "co-op"]) {
+  for (const searchText of canadian ? ["intern", "co-op", "stagiaire", "summer student"] : ["intern", "co-op"]) {
     for (let offset = 0; ; offset += 20) {
       const result = await request(base + "/jobs", { method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
         headers: { "content-type": "application/json", accept: "application/json" },
@@ -18,7 +18,7 @@ export async function workdayRows(slug: string, request: typeof fetch) {
       if (!result.ok) throw new BoardError(result.status, 60);
       const page = list.parse(await result.json());
       for (const job of page.jobPostings) {
-        if (!/^\/job\/[\w%./-]+$/.test(job.externalPath) || rows.has(job.externalPath) || !/intern|co[ -]?op/i.test(job.title)) continue;
+        if (!/^\/job\/[\w%./-]+$/.test(job.externalPath) || rows.has(job.externalPath) || !/intern|co[ -]?op|stagiaire|summer student/i.test(job.title)) continue;
         await new Promise(resolve => setTimeout(resolve, 250));
         const detail = await request(base + job.externalPath, { redirect: "error", signal: AbortSignal.timeout(15000) });
         if (detail.status === 404 || detail.status === 410) continue;

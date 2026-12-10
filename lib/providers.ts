@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Posting } from "./domain";
 
 const boardSchema = z.object({
+  canadaOnly: z.boolean().optional(),
   provider: z.enum(["greenhouse", "lever", "ashby", "smartrecruiters", "workday"]),
   slug: z.string().regex(/^[a-z0-9][a-z0-9_.-]*$/i), company: z.string().trim().min(1).max(150),
 });
@@ -70,7 +71,7 @@ function normalize(row: Candidate, company: string): Discovered | null {
   const external_id = typeof row.external_id === "number" ? String(row.external_id) : str(row.external_id);
   const title = str(row.title).slice(0, 250);
   const canonical_url = canonicalUrl(str(row.url));
-  if (!external_id || !canonical_url || !/\b(?:interns?|internships?|co[ -]?op|placement student)\b/i.test(`${title} ${str(row.workplace)}`)) return null;
+  if (!external_id || !canonical_url || !/\b(?:interns?|internships?|co[ -]?op|(?:summer|co-op|placement) students?|stagiaires?)\b/i.test(`${title} ${str(row.workplace)}`)) return null;
   const description = (str(row.plain) || plainText(str(row.html).slice(0, 120_000))).replace(/\r/g, "").trim().slice(0, 26_000);
   if (!description) return null;
   const location = str(row.location).slice(0, 300) || "Location unspecified";
@@ -122,6 +123,16 @@ const providers: Record<Exclude<Board["provider"], "workday">, { url: (slug: str
 };
 
 const canadaBoards: Board[] = [
+  { provider: "greenhouse", slug: "asteraearlycareer2027", company: "Astera Labs", canadaOnly: true },
+  { provider: "lever", slug: "waabi", company: "Waabi", canadaOnly: true },
+  { provider: "lever", slug: "eqbank", company: "EQ Bank", canadaOnly: true },
+  { provider: "lever", slug: "magnetforensics", company: "Magnet Forensics", canadaOnly: true },
+  { provider: "lever", slug: "kepler", company: "Kepler Communications", canadaOnly: true },
+  { provider: "lever", slug: "evr", company: "Elk Valley Resources", canadaOnly: true },
+  { provider: "greenhouse", slug: "michelscorporation", company: "Michels Canada", canadaOnly: true },
+  { provider: "greenhouse", slug: "pcm", company: "Connor, Clark & Lunn Private Capital", canadaOnly: true },
+  { provider: "greenhouse", slug: "lyft", company: "Lyft", canadaOnly: true },
+  { provider: "greenhouse", slug: "epicgames", company: "Epic Games", canadaOnly: true },
   { provider: "smartrecruiters", slug: "Ubisoft2", company: "Ubisoft" },
   { provider: "greenhouse", slug: "orennia", company: "Orennia" },
   { provider: "greenhouse", slug: "englishcanada", company: "LAPORTE" },
@@ -135,10 +146,10 @@ const canadaBoards: Board[] = [
   { provider: "ashby", slug: "1password", company: "1Password" },
 ];
 
-export function boardsFromEnv(config: Readonly<Record<string, string | undefined>> = process.env) {
+export function boardsFromEnv(config: Readonly<Record<string, string | undefined>> = process.env, prefersCanada = false) {
   const preset = z.literal("canada").optional().parse(config.JOB_BOARD_PRESET?.trim() || undefined);
   const customBoards = z.array(boardSchema).max(100).parse(JSON.parse(config.JOB_BOARDS?.trim() || "[]"));
-  const boards = preset === "canada" ? [...canadaBoards, ...customBoards] : customBoards;
+  const boards = preset === "canada" || prefersCanada ? [...canadaBoards, ...customBoards] : customBoards;
   return [...new Map(boards.map(board => [boardKey(board), board])).values()];
 }
 export const boardKey = (board: Board) => `${board.provider}:${board.slug.toLowerCase()}`;
@@ -147,7 +158,7 @@ export class BoardError extends Error {
 }
 
 export async function discover(board: Board, request = fetch) {
-  if (board.provider === "workday") return (await workdayRows(board.slug, request)).map(row => normalize(row, board.company)).filter((job): job is Discovered => job !== null);
+  if (board.provider === "workday") return (await workdayRows(board.slug, request, board.canadaOnly)).map(row => normalize(row, board.company)).filter((job): job is Discovered => job !== null);
   const provider = providers[board.provider];
   const response = await request(provider.url(board.slug), {
     headers: { Accept: "application/json", "User-Agent": "InternshipStudio/1.0 (public job discovery)" },
@@ -163,7 +174,7 @@ export async function discover(board: Board, request = fetch) {
     const details = [];
     for (let offset = 0; ; ) {
       const rows = records.parse(get(payload, "content"));
-      for (const row of rows.filter(row => /intern|co[ -]?op|placement student/i.test(str(row.name)))) {
+      for (const row of rows.filter(row => /intern|co[ -]?op|(?:summer|placement) student|stagiaire/i.test(str(row.name)))) {
         await new Promise(resolve => setTimeout(resolve, 250));
         const target = await request(`${provider.url(board.slug)}/${encodeURIComponent(str(row.id))}`,
           { redirect: "error", signal: AbortSignal.timeout(10000) });

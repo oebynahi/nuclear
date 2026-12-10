@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { directoryBoards, verifyApplication } from "../lib/discovery-links";
+import { canadianDirectoryBoards, directoryBoards, verifyApplication } from "../lib/discovery-links";
 import { discover, type Discovered } from "../lib/providers";
 import { demoJobs, demoProfile } from "../lib/demo";
 import { isClosed } from "../lib/domain";
@@ -36,4 +36,11 @@ test("match breakdown distinguishes term mismatch from mandatory office attendan
 test("skill reordering retains typography, kerning and continuation punctuation", () => {
   const before = "[(Technical)-378(Skills)]TJ [(:)-444(A)111(WS S3,)-334(Do)-28(c)28(k)28(er,)-333(Linux,)]TJ";
   assert.equal(rankSkillRows(before,["Docker"]), "[(Technical)-378(Skills)]TJ [(:)-444(Do)-28(c)28(k)28(er,)-334(A)111(WS S3,)-333(Linux,)]TJ");
+});
+
+
+test("Canadian discovery rotates official employer boards with open directory entries", () => {
+  const live = { company: "Example", status: "open", link: "https://jobs.lever.co/example/123" };
+  const boards = canadianDirectoryBoards([live, live, { ...live, status: "closed", link: "https://jobs.lever.co/other/123" }]);
+  assert.deepEqual(boards, [{ company: "Example", provider: "lever", slug: "example", canadaOnly: true }]);
 });

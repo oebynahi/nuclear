@@ -1,11 +1,11 @@
 import type { Board } from "./providers";
 import { boardKey, type Discovered } from "./providers";
 
-const ats = ["boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com", "stripe.com", "apply.workable.com"];
+const ats = ["boards.greenhouse.io", "job-boards.greenhouse.io", "job-boards.eu.greenhouse.io", "epicgames.com", "www.epicgames.com", "jobs.lever.co", "jobs.ashbyhq.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com", "stripe.com", "apply.workable.com"];
 function permitted(url: URL) {
   const custom = (process.env.EMPLOYER_APPLY_HOSTS ?? "").toLowerCase().split(",").map(host => host.trim()).filter(Boolean);
   return url.protocol === "https:" && !url.port && !url.username && !url.password &&
-    (ats.includes(url.hostname) || url.hostname.endsWith(".myworkdayjobs.com") || custom.includes(url.hostname));
+    ((url.hostname === "app.careerpuck.com" && url.pathname.startsWith("/job-board/lyft/job/")) || ats.includes(url.hostname) || url.hostname.endsWith(".myworkdayjobs.com") || custom.includes(url.hostname));
 }
 
 export async function verifyApplication(job: Discovered, request = fetch) {
@@ -62,6 +62,17 @@ export function directoryBoards(markdown: string): Board[] {
       const board = { provider, slug, company: label ?? slug } as Board;
       boards.set(boardKey(board), board);
     }
+  }
+  return [...boards.values()];
+}
+
+export function canadianDirectoryBoards(data: unknown): Board[] {
+  if (!Array.isArray(data)) throw new Error("Unexpected Canadian directory format");
+  const boards = new Map<string, Board>();
+  for (const row of data) {
+    if (row?.status !== "open" || typeof row.link !== "string" || typeof row.company !== "string") continue;
+    const board = directoryBoards(row.link)[0];
+    if (board) boards.set(boardKey(board), { ...board, company: row.company.slice(0, 150), canadaOnly: true });
   }
   return [...boards.values()];
 }
