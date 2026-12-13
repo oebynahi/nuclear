@@ -1,12 +1,9 @@
 "use client";
 
-import {
-  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Bell, Bookmark, BriefcaseBusiness, Check,
-  ChevronDown, Compass, Download, Ellipsis, FileText, Gauge, LayoutGrid, LogOut, MapPin, Menu, Moon, Radar,
-  Search, SlidersHorizontal, Sparkles, Sun, UserRound, X,
-} from "lucide-react";
+import { ActivityLogIcon as Activity, ArrowDownIcon as ArrowDown, ArrowLeftIcon as ArrowLeft, ArrowRightIcon as ArrowRight, ArrowUpIcon as ArrowUp, ArrowTopRightIcon as ArrowUpRight, BellIcon as Bell, BookmarkIcon as Bookmark, BackpackIcon as BriefcaseBusiness, CheckIcon as Check, Crosshair2Icon as Compass, DownloadIcon as Download, FileTextIcon as FileText, BarChartIcon as Gauge, DashboardIcon as LayoutGrid, ExitIcon as LogOut, GlobeIcon as MapPin, HamburgerMenuIcon as Menu, MoonIcon as Moon, TargetIcon as Radar, MagnifyingGlassIcon as Search, MixerHorizontalIcon as SlidersHorizontal, MagicWandIcon as Sparkles, SunIcon as Sun, PersonIcon as UserRound, Cross2Icon as X } from "@radix-ui/react-icons";
+import { Theme, Button, IconButton, Dialog, DropdownMenu, Popover, TabNav, Select, TextField, Avatar, Badge as StatusBadge, Card } from "@radix-ui/themes";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { sections, type Opportunity, type Profile, type Resume, type ResumeTemplateSummary } from "../../lib/domain";
 import { editResume, resumeUsesTemplate } from "../../lib/resume";
 import { preferredLocationScore } from "../../lib/location";
@@ -47,18 +44,13 @@ const statusLabel = (job: Opportunity) => {
 };
 
 function CompanyMark({ company }: { company: string }) {
-  const key = company.toLowerCase();
-  return <span aria-hidden="true" className={`company-mark company-${key.replace(/[^a-z]/g, "")}`}>
-    {key === "linear" ? <span className="linear-logo" /> : key === "figma" ? <span className="figma-logo"><i /><i /><i /><i /><i /></span>
-      : key === "vercel" ? <span className="vercel-logo" /> : key === "shopify" ? <span className="shopify-logo">S</span>
-      : key === "notion" ? <span className="notion-logo">N</span> : key === "ramp" ? <ArrowUpRight size={21} /> : letters(company)}
-  </span>;
+  return <Avatar size="3" radius="medium" color="gray" fallback={letters(company)} aria-hidden="true" />;
 }
 function Badge({ job, template }: { job: Opportunity; template?: ResumeTemplateSummary | null }) {
   const outdated = template && job.version && !resumeUsesTemplate(job.version.payload, template.id);
   const showOutdated = outdated && !job.closed && job.resumeStatus !== "generating" && job.resumeStatus !== "queued";
-  return <span className={`resume-badge ${job.closed ? "closed" : showOutdated ? "waiting" : job.resumeStatus ?? "waiting"}`}><i />
-    {showOutdated ? "Needs update" : statusLabel(job)}</span>;
+  return <StatusBadge color={job.resumeStatus === "ready" ? "green" : "gray"} className={`resume-badge ${job.closed ? "closed" : showOutdated ? "waiting" : job.resumeStatus ?? "waiting"}`}><i />
+    {showOutdated ? "Needs update" : statusLabel(job)}</StatusBadge>;
 }
 
 export function Workspace({ initialJobs, activity, profile, template, templateError, notices, clock, onboarding = false, demo = false }: {
@@ -70,7 +62,6 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
   const [sort, setSort] = useState("posted");
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState(false);
-  const [drawer, setDrawer] = useState(false);
   const [showNotices, setShowNotices] = useState(false);
   const [dark, setDark] = useState(false);
   const [selection, setSelection] = useState<string>();
@@ -96,7 +87,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
 
   useEffect(() => {
     const theme = localStorage.getItem("scout-theme");
-    const initial = theme ? theme === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    const initial = theme === "dark";
     document.documentElement.dataset.theme = initial ? "dark" : "light";
     if (initial) queueMicrotask(() => setDark(true));
   }, []);
@@ -109,7 +100,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
   }, [demo, router]);
 
   function navigate(next: View) {
-    setView(next); setTab(undefined); setQuery(""); setSearch(false); setDrawer(false); setMessage("");
+    setView(next); setTab(undefined); setQuery(""); setSearch(false); setMessage("");
   }
   function theme() {
     const next = !dark;
@@ -156,113 +147,101 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
       right.discovered_at.localeCompare(left.discovered_at));
   const displayJobs = view === "overview" ? filtered.slice(0, 6) : filtered;
 
-  return <div className="shell">
-    {drawer && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setDrawer(false)} />}
-    <aside className={`sidebar ${drawer ? "sidebar-open" : ""}`}>
-      <button className="brand" onClick={() => navigate("overview")}><span className="brand-mark"><Compass size={21} strokeWidth={2.3} /></span><strong>scout<span>.</span></strong></button>
-      <div className="nav-group"><p>WORKSPACE</p>
-        {mainNav.map(({ id, label, Icon }) => <button key={id} className={view === id ? "active" : ""} aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>
-          <Icon size={18} />{label}{id === "opportunities" && openJobs.length > 0 && <small>{openJobs.length}</small>}
-        </button>)}
-      </div>
-      <div className="nav-group account-nav"><p>ACCOUNT</p><button className={view === "profile" ? "active" : ""} onClick={() => navigate("profile")}><UserRound size={18} />Profile & settings</button></div>
-      <div className="sidebar-bottom">
-        <div className="automation-pill"><span className={currentProfile.preferences.paused ? "indicator paused" : "indicator"} /><div><b>{currentProfile.preferences.paused ? "Search paused" : demo ? "Demo workspace" : "Search enabled"}</b>
-          <small>{demo ? "Sample opportunities" : currentProfile.preferences.paused ? "Automation is on hold" : "Runs in the background"}</small></div></div>
-        <button className="user-button" onClick={() => navigate("profile")}><span className="avatar">{letters(currentProfile.identity.full_name || "Your account")}</span><span><b>{currentProfile.identity.full_name || "Your account"}</b><small>Personal workspace</small></span><Ellipsis size={17} /></button>
-      </div>
-    </aside>
+  return <Theme accentColor="jade" grayColor="slate" radius="medium" appearance={dark ? "dark" : "light"}>
     <div className="workspace">
       <header className="topbar">
-        <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setDrawer(true)}><Menu size={20} /></button>
-        <div className="breadcrumb">Workspace <span>/</span> <b>{names[view]}</b></div>
+        <Button variant="ghost" className="brand" aria-label="Scout overview" onClick={() => navigate("overview")}><span className="brand-mark"><Compass width="24" height="24" /></span>Scout</Button>
+        <nav className="desktop-nav" aria-label="Workspace">{mainNav.map(({id,label}) =>
+          <Button key={id} variant="ghost" aria-current={view === id ? "page" : undefined} onClick={() => navigate(id)}>{label}</Button>)}</nav>
+        <DropdownMenu.Root><DropdownMenu.Trigger><IconButton className="mobile-menu" variant="ghost" aria-label="Open navigation"><Menu /></IconButton></DropdownMenu.Trigger>
+          <DropdownMenu.Content>{mainNav.map(({id,label}) => <DropdownMenu.Item key={id} onSelect={() => navigate(id)}>{label}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Root>
         <div className="top-actions">
-          <button className="icon-button" aria-label={dark ? "Use light mode" : "Use dark mode"} onClick={theme}>{dark ? <Sun size={19} /> : <Moon size={18} />}</button>
-          <div className="notification-anchor">
-            <button className="icon-button notification-button" aria-label={`Notifications, ${unread} unread`} aria-expanded={showNotices} onClick={() => setShowNotices(!showNotices)}><Bell size={19} />{unread > 0 && <i />}</button>
-            {showNotices && <div className="notification-pop panel">
-              <div className="notification-heading"><h2>Notifications</h2>{unread > 0 && <button className="text-button" onClick={() => {
+          <IconButton variant="ghost" className="icon-button" aria-label={dark ? "Use light mode" : "Use dark mode"} onClick={theme}>{dark ? <Sun width={19} height={19} /> : <Moon width={18} height={18} />}</IconButton>
+          <Popover.Root open={showNotices} onOpenChange={setShowNotices}><Popover.Trigger>
+            <IconButton variant="ghost" className="icon-button notification-button" aria-label={`Notifications, ${unread} unread`} aria-expanded={showNotices}><Bell width={19} height={19} />{unread > 0 && <i />}</IconButton>
+            </Popover.Trigger><Popover.Content className="notification-pop" align="end" width="320px">
+              <div className="notification-heading"><h2>Notifications</h2>{unread > 0 && <Button variant="ghost" className="text-button" onClick={() => {
                 if (demo) setDemoRead(true);
                 else transition(async () => { const result = await clearNotifications(); if (result.error) setMessage(result.error); else router.refresh(); });
-              }}>Mark all read</button>}</div>
-              {notices.length ? notices.map(notice => <button key={notice.id} className="notice" onClick={() => { setSelection(notice.job_id); setShowNotices(false); }}>
+              }}>Mark all read</Button>}</div>
+              {notices.length ? notices.map(notice => <Button variant="ghost" key={notice.id} className="notice" onClick={() => { setSelection(notice.job_id); setShowNotices(false); }}>
                 <b>{notice.message}</b><small>{age(notice.created_at, clock)}</small>
-              </button>) : <p>No notifications yet.</p>}
-            </div>}
-          </div>
-          {!demo && <form action={signOut}><button className="icon-button" aria-label="Sign out"><LogOut size={18} /></button></form>}
+              </Button>) : <p>No notifications yet.</p>}
+            </Popover.Content></Popover.Root>
+          <IconButton variant="ghost" aria-label="Profile and settings" onClick={() => navigate("profile")}><UserRound /></IconButton>
+          {!demo && <form action={signOut}><IconButton type="submit" variant="ghost" className="icon-button" aria-label="Sign out"><LogOut width={18} height={18} /></IconButton></form>}
         </div>
       </header>
       <main className="content">
-        {message && <div className="feedback" role="status">{message}<button className="icon-button" onClick={() => setMessage("")} aria-label="Dismiss message"><X size={16} /></button></div>}
+        {message && <div className="feedback" role="status">{message}<IconButton variant="ghost" className="icon-button" onClick={() => setMessage("")} aria-label="Dismiss message"><X width={16} height={16} /></IconButton></div>}
         {view === "profile" ? <ProfileForm profile={currentProfile} template={template} templateError={templateError} demo={demo} onboarding={onboarding} onSaved={updated => {
           if (demo) setDemoProfile(updated); else router.refresh();
         }} /> : <>
           <div className="page-heading overview-heading">
-            <div><p className="eyebrow"><span />{view === "overview" ? "YOUR CAREER WORKSPACE" : "INTERNSHIP SEARCH"}</p>
+            <div>
               <h1>{view === "overview" ? (firstName ? `Welcome back, ${firstName}.` : "Your internship workspace") : names[view]}</h1>
               <p>{view === "overview" ? "Review the internships and resumes Scout has prepared for you." :
                 view === "resumes" ? "Review, edit, and download your tailored resumes." :
                 view === "applied" ? "Keep track of the opportunities you’ve applied to." : "Review matches and manage the opportunities you want to pursue."}</p></div>
-            <button className="secondary settings-button" onClick={() => navigate("profile")}><SlidersHorizontal size={16} /> Search preferences</button>
+            <Button className="secondary settings-button" onClick={() => navigate("profile")}><SlidersHorizontal width={16} height={16} /> Search preferences</Button>
           </div>
           {view === "overview" && <section aria-label="Workspace summary" className="metrics">
-            {stats.map(({ label, value, note, Icon, color, action }) => <button key={label} className="metric panel" onClick={action}>
-              <div className="metric-top"><span className={`stat-icon ${color}`}><Icon size={19} /></span><ArrowUpRight size={17} className="metric-arrow" /></div>
-              <div className="metric-value">{String(value).padStart(2, "0")}</div><b>{label}</b><small>{note}</small>
-            </button>)}
+            {stats.map(({ label, value, note, Icon, color, action }) => <Card asChild key={label}><button type="button" className="metric" onClick={action}>
+              <div className="metric-top"><span className={`stat-icon ${color}`}><Icon width={19} height={19} /></span><ArrowUpRight width={17} height={17} className="metric-arrow" /></div>
+              <div className="metric-value">{value}</div><b>{label}</b><small>{note}</small>
+            </button></Card>)}
           </section>}
           <div className={`main-grid ${view === "overview" ? "" : "full-grid"}`}>
             <section className="opportunities">
               {view === "overview" && <div className="section-heading"><div><h2>Matched opportunities</h2>
                 <p>Internships ranked against your profile.</p></div>
-                <button className="text-button view-all" onClick={() => { navigate("opportunities"); setTab("All matches"); }}>View all <ArrowRight size={15} /></button>
+                <Button variant="ghost" className="text-button view-all" onClick={() => { navigate("opportunities"); setTab("All matches"); }}>View all <ArrowRight width={15} height={15} /></Button>
               </div>}
-              <div className="panel jobs-panel">
+              <Card className="jobs-panel">
                 <div className="job-toolbar">
-                  <div className="tabs">{availableTabs.map(item =>
-                    <button className={tab === item ? "selected" : ""} key={item} onClick={() => setTab(item)}>{item}</button>)}</div>
+                  <TabNav.Root className="filter-tabs" aria-label="Opportunity filters">{availableTabs.map(item =>
+                    <TabNav.Link asChild active={tab === item} key={item}><button type="button" onClick={() => setTab(item)}>{item}</button></TabNav.Link>)}</TabNav.Root>
                   <div className="job-tools">
-                    <button className="icon-button search-button" aria-label="Search opportunities" aria-expanded={search} onClick={() => { setSearch(!search); if (search) setQuery(""); }}><Search size={17} /></button>
-                    {view !== "applied" && <label className="sort-select"><select aria-label="Sort opportunities" value={sort} onChange={event => setSort(event.target.value)}><option value="score">Best match</option><option value="posted">Recently posted</option><option value="recent">Recently discovered</option></select><ChevronDown size={13} /></label>}
+                    <IconButton variant="ghost" className="icon-button search-button" aria-label="Search opportunities" aria-expanded={search} onClick={() => { setSearch(!search); if (search) setQuery(""); }}><Search width={17} height={17} /></IconButton>
+                    {view !== "applied" && <Select.Root value={sort} onValueChange={setSort}><Select.Trigger aria-label="Sort opportunities" /><Select.Content><Select.Item value="score">Best match</Select.Item><Select.Item value="posted">Recently posted</Select.Item><Select.Item value="recent">Recently discovered</Select.Item></Select.Content></Select.Root>}
                   </div>
                 </div>
-                {search && <div className="inline-search"><Search size={17} /><input autoFocus placeholder="Search role, company, or location" value={query} onChange={event => setQuery(event.target.value)} /></div>}
+                {search && <div className="inline-search"><Search width={17} height={17} /><TextField.Root aria-label="Search opportunities" autoFocus placeholder="Search role, company, or location" value={query} onChange={event => setQuery(event.target.value)} /></div>}
                 {displayJobs.length ? <div className="job-list">
                   {displayJobs.map(job => <article key={job.id} className="job-row">
                     <CompanyMark company={job.company} />
-                    <button className="job-name" onClick={() => { setMessage(""); setSelection(job.id); }}>
+                    <Button variant="ghost" className="job-name" onClick={() => { setMessage(""); setSelection(job.id); }}>
                       <b>{job.title}</b><span>{job.company}<i />{job.location}</span>
                       <small>{view === "applied" && job.statusUpdatedAt ? `Applied ${date(job.statusUpdatedAt)}` : [arrangementName(job.arrangement), (sort === "posted" ? (job.posted_at ? `Posted ${date(job.posted_at)}` : "Posting date unavailable") : `Discovered ${date(job.discovered_at)}`)].filter(Boolean).join(" · ")}</small>
-                    </button>
-                    <span className={`score ${job.score >= 85 ? "high" : ""}`}>{job.score}%</span>
+                    </Button>
+                    <StatusBadge color="gray" className={`score ${job.score >= 85 ? "high" : ""}`}>{job.score}%</StatusBadge>
                     <Badge job={job} template={template} />
-                    <button className={`icon-button row-save ${job.status === "saved" ? "is-saved" : ""}`} aria-label={job.status === "saved" ? "Remove saved opportunity" : "Save opportunity"}
-                      disabled={pending || job.status === "applied" || job.status === "dismissed"} onClick={() => updateStatus(job.id, job.status === "saved" ? "review" : "saved")}><Bookmark size={17} /></button>
+                    <IconButton variant="ghost" className={`icon-button row-save ${job.status === "saved" ? "is-saved" : ""}`} aria-label={job.status === "saved" ? "Remove saved opportunity" : "Save opportunity"}
+                      disabled={pending || job.status === "applied" || job.status === "dismissed"} onClick={() => updateStatus(job.id, job.status === "saved" ? "review" : "saved")}><Bookmark width={17} height={17} /></IconButton>
                   </article>)}
-                </div> : <div className="empty"><Compass size={26} />
+                </div> : <div className="empty"><Compass width={26} height={26} />
                   <h3>{query ? "No matching results" : tab === locationTab ? "No listings in your preferred locations yet" : "No opportunities here yet"}</h3>
                   <p>{query ? "Try another role, company, or location." : tab === locationTab ? "Scout will show listings here when a configured career board posts a matching location." : "Opportunities will appear here as soon as they meet this filter."}</p>
-                  {tab === locationTab && <button className="text-button" onClick={() => { setQuery(""); setTab("All matches"); }}>Browse all matches</button>}
+                  {tab === locationTab && <Button variant="ghost" className="text-button" onClick={() => { setQuery(""); setTab("All matches"); }}>Browse all matches</Button>}
                 </div>}
-              </div>
+              </Card>
             </section>
             {view === "overview" && <aside className="feed">
               <div className="agent-card">
                 <div className="orbit" aria-hidden="true"><i /><i /><i /></div>
-                <div className="agent-icon"><Radar size={23} /></div>
+                <div className="agent-icon"><Radar width={23} height={23} /></div>
                 <div className="agent-status"><i />{currentProfile.preferences.paused ? "PAUSED" : demo ? "DEMO" : "ENABLED"}</div>
                 <h2>Background search</h2>
                 <p>{currentProfile.preferences.paused ? "Resume matching and tailoring from your profile settings." : "Scout checks career boards and prepares resumes while you’re away."}</p>
-                <button onClick={() => navigate("profile")}>Manage automation <ArrowRight size={15} /></button>
+                <Button onClick={() => navigate("profile")}>Manage automation <ArrowRight width={15} height={15} /></Button>
               </div>
-              <div className="panel activity-panel">
-                <div className="activity-heading"><h2>Recent activity</h2><Activity size={18} /></div>
+              <Card className="activity-panel">
+                <div className="activity-heading"><h2>Recent activity</h2><Activity width={18} height={18} /></div>
                 {activity.length ? activity.slice(0, 5).map(item => {
                   const Icon = item.task === "resume" ? FileText : item.task === "discover" ? Radar : Sparkles;
-                  return <div className="activity-row" key={item.id}><span><Icon size={16} /></span><div><b>{item.detail ?? item.task}</b><small>{age(item.created_at, clock)}</small></div></div>;
+                  return <div className="activity-row" key={item.id}><span><Icon width={16} height={16} /></span><div><b>{item.detail ?? item.task}</b><small>{age(item.created_at, clock)}</small></div></div>;
                 }) : <p className="activity-empty">Background updates will appear here.</p>}
-              </div>
+              </Card>
             </aside>}
           </div>
         </>}
@@ -273,7 +252,7 @@ export function Workspace({ initialJobs, activity, profile, template, templateEr
       statusFeedback={message} onStatus={status => updateStatus(activeJob.id, status)} onRefresh={() => router.refresh()}
       onDemoEdit={resume => setDemoJobs(items => items.map(item => item.id === activeJob.id && item.version
         ? { ...item, version: { ...item.version, payload: resume } } : item))} />}
-  </div>;
+  </Theme>;
 }
 
 function JobDialog({ job, template, templateError, demo, pending, statusFeedback, onClose, onProfile, onStatus, onRefresh, onDemoEdit }: {
@@ -281,14 +260,12 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
   demo: boolean; pending: boolean; statusFeedback: string; onClose: () => void; onProfile: () => void; onStatus: (status: Opportunity["status"]) => void;
   onRefresh: () => void; onDemoEdit: (resume: Resume) => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<"job" | "resume" | "edit">("job");
   const [feedback, setFeedback] = useState("");
   const [working, run] = useTransition();
   const version = !templateError && resumeUsesTemplate(job.version?.payload, template?.id) ? job.version : undefined;
   const usesTemplate = Boolean(version?.payload.template);
   const [draft, setDraft] = useState<Resume["sections"]>(version?.payload.sections ?? []);
-  useEffect(() => { ref.current?.showModal(); }, []);
   const move = <T,>(items: T[], from: number, to: number) => {
     const copy = [...items];
     const [value] = copy.splice(from, 1);
@@ -296,43 +273,45 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
     return copy;
   };
   const demoParams = demo && version ? `&selection=${encodeURIComponent(JSON.stringify(version.payload.sections.map(section => ({ kind: section.kind, ids: section.items.map(item => item.id) }))))}` : "";
-  return <dialog ref={ref} className="job-dialog" aria-labelledby="job-title" onClose={onClose}>
+  return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}><Dialog.Content className="job-dialog" maxWidth="760px" aria-describedby={undefined}>
     <div className="dialog-head">
-      <div className="dialog-company"><CompanyMark company={job.company} /><div><b>{job.company}</b><small><MapPin size={13} /> {job.location}</small></div></div>
-      <button className="icon-button" aria-label="Close job details" onClick={onClose}><X size={22} /></button>
+      <div className="dialog-company"><CompanyMark company={job.company} /><div><b>{job.company}</b><small><MapPin width={13} height={13} /> {job.location}</small></div></div>
+      <IconButton variant="ghost" className="icon-button" aria-label="Close job details" onClick={onClose}><X width={22} height={22} /></IconButton>
     </div>
     <div className="dialog-body">
-      <h2 id="job-title">{job.title}</h2>
+      <Dialog.Title>{job.title}</Dialog.Title>
       <div className="dialog-meta"><span className="score high">{job.score}% match</span><Badge job={job} template={template} /><span>Discovered {date(job.discovered_at)}</span>
         {job.posted_at && <span>Posted {date(job.posted_at)}</span>}{job.deadline && <span>Apply by {date(job.deadline)}</span>}
         {arrangementName(job.arrangement) && <span>{arrangementName(job.arrangement)}</span>}</div>
-      <div className="dialog-tabs"><button className={mode === "job" ? "selected" : ""} onClick={() => setMode("job")}>Job details</button>
-        <button className={mode !== "job" ? "selected" : ""} onClick={() => setMode("resume")}>Tailored resume</button></div>
+      <TabNav.Root className="dialog-tabs" aria-label="Opportunity details">
+        <TabNav.Link asChild active={mode === "job"}><button onClick={() => setMode("job")}>Job details</button></TabNav.Link>
+        <TabNav.Link asChild active={mode !== "job"}><button onClick={() => setMode("resume")}>Tailored resume</button></TabNav.Link>
+      </TabNav.Root>
       {(feedback || statusFeedback) && <p role="status" className="feedback">{feedback || statusFeedback}</p>}
       {mode === "job" ? <>
         {job.verifiedAt && <p>Employer board · {job.sourceLabel} · Last checked {new Date(job.verifiedAt).toLocaleString()}</p>}
-        <section className="match-detail"><h3><Sparkles size={17} /> Why you matched</h3><ul>{job.explanation.map(text => <li key={text}>{text}</li>)}</ul></section>
+        <section className="match-detail"><h3><Sparkles width={17} height={17} /> Why you matched</h3><ul>{job.explanation.map(text => <li key={text}>{text}</li>)}</ul></section>
         {job.conflicts.length > 0 && <section><h3>Eligibility conflicts</h3><ul>{job.conflicts.map(text => <li key={text}>{text}</li>)}</ul></section>}
         {job.gaps.length > 0 && <section><h3>Score deductions and qualifications to verify</h3><ul>{job.gaps.map(text => <li key={text}>{text}</li>)}</ul></section>}
         {job.required.length > 0 && <section><h3>Required qualifications</h3><ul>{job.required.map((text, index) => <li key={index}>{text}</li>)}</ul></section>}
         {job.preferred.length > 0 && <section><h3>Preferred qualifications</h3><ul>{job.preferred.map((text, index) => <li key={index}>{text}</li>)}</ul></section>}
         <section><h3>Job description</h3><p className="description">{job.description}</p></section>
       </> : mode === "edit" && version ? <section>
-        <button className="text-button" onClick={() => setMode("resume")}><ArrowLeft size={15} /> Back to preview</button>
+        <Button variant="ghost" className="text-button" onClick={() => setMode("resume")}><ArrowLeft width={15} height={15} /> Back to preview</Button>
         <p>{usesTemplate ? "Reorder or remove profile additions. Your uploaded resume stays intact." :
           "Reorder or remove items. To change a claim, update your profile and generate a new version."}</p>
         {draft.map((section, sectionIndex) => <div className="edit-section" key={section.kind}>
           <div className="edit-heading"><h3>{sections[section.kind]}</h3>
-            <button className="icon-button" aria-label="Move section up" disabled={!sectionIndex} onClick={() => setDraft(move(draft, sectionIndex, sectionIndex - 1))}><ArrowUp size={16} /></button>
-            <button className="icon-button" aria-label="Move section down" disabled={sectionIndex === draft.length - 1} onClick={() => setDraft(move(draft, sectionIndex, sectionIndex + 1))}><ArrowDown size={16} /></button>
+            <IconButton variant="ghost" className="icon-button" aria-label="Move section up" disabled={!sectionIndex} onClick={() => setDraft(move(draft, sectionIndex, sectionIndex - 1))}><ArrowUp width={16} height={16} /></IconButton>
+            <IconButton variant="ghost" className="icon-button" aria-label="Move section down" disabled={sectionIndex === draft.length - 1} onClick={() => setDraft(move(draft, sectionIndex, sectionIndex + 1))}><ArrowDown width={16} height={16} /></IconButton>
           </div>
           {section.items.map((item, index) => <div className="edit-item" key={item.id}><span>{item.text}</span>
-            <button className="icon-button" aria-label="Move item up" disabled={!index} onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: move(value.items, index, index - 1) } : value))}><ArrowUp size={15} /></button>
-            <button className="icon-button" aria-label="Move item down" disabled={index === section.items.length - 1} onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: move(value.items, index, index + 1) } : value))}><ArrowDown size={15} /></button>
-            <button className="icon-button" aria-label="Remove item" onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: value.items.filter(line => line.id !== item.id) } : value).filter(value => value.items.length))}><X size={15} /></button>
+            <IconButton variant="ghost" className="icon-button" aria-label="Move item up" disabled={!index} onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: move(value.items, index, index - 1) } : value))}><ArrowUp width={15} height={15} /></IconButton>
+            <IconButton variant="ghost" className="icon-button" aria-label="Move item down" disabled={index === section.items.length - 1} onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: move(value.items, index, index + 1) } : value))}><ArrowDown width={15} height={15} /></IconButton>
+            <IconButton variant="ghost" className="icon-button" aria-label="Remove item" onClick={() => setDraft(draft.map(value => value.kind === section.kind ? { ...value, items: value.items.filter(line => line.id !== item.id) } : value).filter(value => value.items.length))}><X width={15} height={15} /></IconButton>
           </div>)}
         </div>)}
-        <button className="primary" disabled={working || (!usesTemplate && !draft.length)} onClick={() => run(async () => {
+        <Button className="primary" disabled={working || (!usesTemplate && !draft.length)} onClick={() => run(async () => {
           const selection = draft.map(section => ({ kind: section.kind, ids: section.items.map(item => item.id) }));
           try {
             if (demo) onDemoEdit(editResume(version.payload, selection));
@@ -343,21 +322,21 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
             }
             setFeedback("Resume changes saved."); setMode("resume");
           } catch { setFeedback("Could not save your changes."); }
-        })}><Check size={16} /> Save version</button>
+        })}><Check width={16} height={16} /> Save version</Button>
       </section> : <>
         {templateError && <p className="feedback" role="status">{templateError}</p>}
         {!demo && !template && !templateError && !usesTemplate && <div className="resume-source-notice">
           <p>{version ? "This older version was built from profile entries." : "Add your original resume to preserve its layout."}</p>
-          <button className="text-button" onClick={onProfile}>Upload original PDF</button>
+          <Button variant="ghost" className="text-button" onClick={onProfile}>Upload original PDF</Button>
         </div>}
         {template && <p className="resume-source-notice">Active template <b>{template.filename}</b></p>}
         {version ? <>
           <div className="button-row resume-actions">
-            <a className="primary" href={`/api/resume?version=${version.id}${demoParams}`}><Download size={16} /> Download PDF</a>
-            {(!usesTemplate || version.payload.sections.length > 0) && <button className="secondary" onClick={() => {
+            <Button asChild className="primary"><a href={`/api/resume?version=${version.id}${demoParams}`}><Download width={16} height={16} /> Download PDF</a></Button>
+            {(!usesTemplate || version.payload.sections.length > 0) && <Button variant="surface" className="secondary" onClick={() => {
               setDraft(version.payload.sections);
               setMode("edit");
-            }}>{usesTemplate ? "Edit additions" : "Edit resume"}</button>}
+            }}>{usesTemplate ? "Edit additions" : "Edit resume"}</Button>}
           </div>
           {usesTemplate ? <div className="resume-template-preview">
             <p>{version.payload.template?.changed === false ? "Original PDF · No supported layout edit was found for this role" : version.payload.template?.changed ? "Tailored in your original typeface" : version.payload.sections.length ? "Uploaded resume with profile additions" : "Original uploaded PDF"}</p>
@@ -366,12 +345,12 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
             <p>{Object.entries(version.payload.identity).filter(([key, value]) => key !== "full_name" && value).map(([, value]) => value).join(" · ")}</p>
             {version.payload.sections.map(section => <section key={section.kind}><h4>{sections[section.kind]}</h4><ul>{section.items.map(item => <li key={item.id}>{item.text}</li>)}</ul></section>)}
           </div>}
-        </> : <div className="empty"><FileText size={26} />
+        </> : <div className="empty"><FileText width={26} height={26} />
           <h3>{template ? "Create a version from your uploaded PDF" : "Resume awaiting generation"}</h3>
           <p>{job.conflicts.length ? "Review the eligibility conflicts in the job details." :
             template ? "You’ll be able to preview and download the new version here." : "A tailored resume will appear here when processing finishes."}</p>
         </div>}
-        {!demo && !templateError && <button className={version ? "secondary" : "primary"}
+        {!demo && !templateError && <Button className={version ? "secondary" : "primary"}
           disabled={working || job.closed || job.conflicts.length > 0 || (!template && ["generating", "queued"].includes(job.resumeStatus ?? ""))}
           onClick={() => run(async () => {
             try {
@@ -380,18 +359,18 @@ function JobDialog({ job, template, templateError, demo, pending, statusFeedback
               onRefresh();
             } catch { setFeedback("The resume could not be generated."); }
           })}>{working ? "Preparing resume…" : template ? (version ? "Regenerate from uploaded PDF" : "Create from uploaded PDF") :
-            version ? "Regenerate from profile" : "Queue resume from profile"}</button>}
+            version ? "Regenerate from profile" : "Queue resume from profile"}</Button>}
       </>}
     </div>
     <div className="dialog-footer">
       {job.status === "dismissed"
-        ? <button className="secondary" disabled={pending} onClick={() => onStatus("review")}>Restore to review</button>
+        ? <Button variant="surface" className="secondary" disabled={pending} onClick={() => onStatus("review")}>Restore to review</Button>
         : job.status === "applied"
-          ? <button className="secondary" disabled={pending} onClick={() => onStatus("review")}>Move to review</button>
-          : <><button className="secondary" disabled={pending} onClick={() => onStatus(job.status === "saved" ? "review" : "saved")}><Bookmark size={15} />{job.status === "saved" ? "Unsave" : "Save"}</button>
-            <button className="text-button" disabled={pending} onClick={() => onStatus("dismissed")}>Dismiss</button>
-            <button className="secondary" disabled={pending} onClick={() => onStatus("applied")}><Check size={15} /> Mark applied</button></>}
-      {!demo && !job.closed && <a className="primary" href={job.canonical_url} target="_blank" rel="noopener noreferrer">Original listing <ArrowUpRight size={16} /></a>}
+          ? <Button variant="surface" className="secondary" disabled={pending} onClick={() => onStatus("review")}>Move to review</Button>
+          : <><Button variant="surface" className="secondary" disabled={pending} onClick={() => onStatus(job.status === "saved" ? "review" : "saved")}><Bookmark width={15} height={15} />{job.status === "saved" ? "Unsave" : "Save"}</Button>
+            <Button variant="ghost" className="text-button" disabled={pending} onClick={() => onStatus("dismissed")}>Dismiss</Button>
+            <Button variant="surface" className="secondary" disabled={pending} onClick={() => onStatus("applied")}><Check width={15} height={15} /> Mark applied</Button></>}
+      {!demo && !job.closed && <Button asChild className="primary"><a href={job.canonical_url} target="_blank" rel="noopener noreferrer">Original listing <ArrowUpRight width={16} height={16} /></a></Button>}
     </div>
-  </dialog>;
+  </Dialog.Content></Dialog.Root>;
 }

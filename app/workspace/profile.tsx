@@ -1,7 +1,8 @@
 "use client";
 
+import { Button, TextField, TextArea, Select, Switch, Card } from "@radix-ui/themes";
 import { useState } from "react";
-import { FileUp, Save } from "lucide-react";
+import { UploadIcon as FileUp, CheckIcon as Save } from "@radix-ui/react-icons";
 import { kinds, sections, type Profile, type ResumeTemplateSummary } from "../../lib/domain";
 import { importPdf, saveProfile } from "./actions";
 
@@ -28,7 +29,7 @@ export function ProfileForm({ profile, template, templateError, onboarding, demo
     setDraft(current => ({ ...current, preferences: { ...current.preferences, [key]: value } }));
 
   return <div className="profile-wrap">
-    <div className="page-heading"><p className="eyebrow">PROFILE & PREFERENCES</p><h1>{onboarding ? "Set up your profile" : "Your profile"}</h1>
+    <div className="page-heading"><h1>{onboarding ? "Set up your profile" : "Your profile"}</h1>
       <p>Scout uses these details to match internships and build your resumes.</p></div>
     <form className="panel import-panel" onSubmit={async event => {
       event.preventDefault();
@@ -57,17 +58,17 @@ export function ProfileForm({ profile, template, templateError, onboarding, demo
       } catch { setUploadFeedback("The import could not be completed."); }
       finally { setBusy(false); }
     }}>
-      <div className="tool-icon"><FileUp size={20} /></div>
+      <div className="tool-icon"><FileUp width={20} height={20} /></div>
       <div><h2>Resume template</h2><p>Scout preserves the pages you upload and adds relevant profile details only when needed.</p>
         {currentTemplate && <p className="template-file"><b>{currentTemplate.filename}</b>{pendingTemplate === undefined ? " · Active template" : " · Save to activate"}</p>}
         {!currentTemplate && !demo && !templateError && <p>No active PDF. Upload your original resume here.</p>}
-        {currentTemplate && <button type="button" className="text-button" disabled={busy} onClick={() => {
+        {currentTemplate && <Button type="button" className="text-button" disabled={busy} onClick={() => {
           setPendingTemplate(null);
           setUploadFeedback("Save your profile to remove the template from future resumes.");
-        }}>Remove template</button>}
+        }}>Remove template</Button>}
       </div>
       <input aria-label="PDF resume" type="file" name="resume" accept=".pdf,application/pdf" required disabled={demo || busy || Boolean(templateError)} />
-      <button className="secondary" disabled={demo || busy || Boolean(templateError)}>{currentTemplate ? "Replace PDF" : "Upload PDF"}</button>
+      <Button type="submit" variant="surface" className="secondary" disabled={demo || busy || Boolean(templateError)}>{currentTemplate ? "Replace PDF" : "Upload PDF"}</Button>
       {(templateError || uploadFeedback) && <p role="status" className="feedback upload-feedback">{templateError ?? uploadFeedback}</p>}
     </form>
     <form onSubmit={async event => {
@@ -94,41 +95,41 @@ export function ProfileForm({ profile, template, templateError, onboarding, demo
       } catch { setFeedback("The profile could not be saved."); }
       finally { setBusy(false); }
     }}>
-      <section className="panel form-panel"><h2>Contact information</h2>
+      <Card className="form-panel"><h2>Contact information</h2>
         <div className="form-grid">{contact.map(([key, label]) => <label key={key}>{label}
-          <input value={draft.identity[key]} required={key === "full_name"} type={key === "email" ? "email" : "text"}
+          <TextField.Root value={draft.identity[key]} required={key === "full_name"} type={key === "email" ? "email" : "text"}
             onChange={event => setDraft(previous => ({ ...previous, identity: { ...previous.identity, [key]: event.target.value } }))} />
         </label>)}</div>
-      </section>
-      <section className="panel form-panel"><h2>Qualifications</h2><p>Enter one item per line. Include the organization, dates, and outcomes where they help explain your work.</p>
+      </Card>
+      <Card className="form-panel"><h2>Qualifications</h2><p>Enter one item per line. Include the organization, dates, and outcomes where they help explain your work.</p>
         <div className="form-grid">{kinds.map(kind => <label key={kind}>{sections[kind]}
-          <textarea rows={3} value={factDraft[kind]} onChange={event => setFactDraft(previous => ({ ...previous, [kind]: event.target.value }))} />
+          <TextArea rows={3} value={factDraft[kind]} onChange={event => setFactDraft(previous => ({ ...previous, [kind]: event.target.value }))} />
         </label>)}</div>
-      </section>
-      <section className="panel form-panel"><h2>Internship preferences</h2><p>Separate multiple roles, industries, locations, or countries with commas.</p>
+      </Card>
+      <Card className="form-panel"><h2>Internship preferences</h2><p>Separate multiple roles, industries, locations, or countries with commas.</p>
         <div className="form-grid">{lists.map(([key, label]) => <label key={key}>{label}
-          <input value={listDraft[key]} onChange={event => setListDraft(previous => ({ ...previous, [key]: event.target.value }))} />
+          <TextField.Root value={listDraft[key]} onChange={event => setListDraft(previous => ({ ...previous, [key]: event.target.value }))} />
         </label>)}
-          <label>Work arrangement<select value={draft.preferences.arrangement} onChange={event => update("arrangement", event.target.value as Profile["preferences"]["arrangement"])}>
-            <option value="any">Any arrangement</option><option value="remote">Remote</option><option value="hybrid">Hybrid</option><option value="on-site">On-site</option>
-          </select></label>
-          <label>Preferred internship term<input placeholder="Summer 2027" maxLength={60} value={draft.preferences.term ?? ""} onChange={event => update("term", event.target.value)} /></label>
-          <label>Available from<input type="date" value={draft.preferences.availability ?? ""} onChange={event => update("availability", event.target.value || null)} /></label>
-          <label>Student enrollment<select value={draft.preferences.enrollment} onChange={event => update("enrollment", event.target.value as Profile["preferences"]["enrollment"])}>
-            <option value="unknown">Unspecified</option><option value="enrolled">Currently enrolled</option><option value="not_enrolled">Not currently enrolled</option>
-          </select></label>
-          <label>Need employer sponsorship?<select value={draft.preferences.needs_sponsorship} onChange={event => update("needs_sponsorship", event.target.value as Profile["preferences"]["needs_sponsorship"])}>
-            <option value="unknown">Unspecified</option><option value="yes">Yes</option><option value="no">No</option>
-          </select></label>
+          <label>Work arrangement<Select.Root value={draft.preferences.arrangement} onValueChange={value => update("arrangement", value as Profile["preferences"]["arrangement"])}><Select.Trigger aria-label="Work arrangement" /><Select.Content>
+            <Select.Item value="any">Any arrangement</Select.Item><Select.Item value="remote">Remote</Select.Item><Select.Item value="hybrid">Hybrid</Select.Item><Select.Item value="on-site">On-site</Select.Item>
+          </Select.Content></Select.Root></label>
+          <label>Preferred internship term<TextField.Root placeholder="Summer 2027" maxLength={60} value={draft.preferences.term ?? ""} onChange={event => update("term", event.target.value)} /></label>
+          <label>Available from<TextField.Root type="date" value={draft.preferences.availability ?? ""} onChange={event => update("availability", event.target.value || null)} /></label>
+          <label>Student enrollment<Select.Root value={draft.preferences.enrollment} onValueChange={value => update("enrollment", value as Profile["preferences"]["enrollment"])}><Select.Trigger aria-label="Student enrollment" /><Select.Content>
+            <Select.Item value="unknown">Unspecified</Select.Item><Select.Item value="enrolled">Currently enrolled</Select.Item><Select.Item value="not_enrolled">Not currently enrolled</Select.Item>
+          </Select.Content></Select.Root></label>
+          <label>Need employer sponsorship?<Select.Root value={draft.preferences.needs_sponsorship} onValueChange={value => update("needs_sponsorship", value as Profile["preferences"]["needs_sponsorship"])}><Select.Trigger aria-label="Need employer sponsorship?" /><Select.Content>
+            <Select.Item value="unknown">Unspecified</Select.Item><Select.Item value="yes">Yes</Select.Item><Select.Item value="no">No</Select.Item>
+          </Select.Content></Select.Root></label>
         </div>
-      </section>
-      <section className="panel form-panel"><h2>Automation</h2>
+      </Card>
+      <Card className="form-panel"><h2>Automation</h2>
         <div className="form-grid">
-          <label>Minimum score for automatic resumes<input type="number" min={0} max={100} required value={draft.preferences.threshold} onChange={event => update("threshold", Number(event.target.value))} /></label>
-          <label className="check"><input type="checkbox" checked={draft.preferences.paused} onChange={event => update("paused", event.target.checked)} /> Pause matching and resume generation</label>
+          <label>Minimum score for automatic resumes<TextField.Root type="number" min={0} max={100} required value={draft.preferences.threshold} onChange={event => update("threshold", Number(event.target.value))} /></label>
+          <label className="check"><Switch checked={draft.preferences.paused} onCheckedChange={value => update("paused", value)} /> Pause matching and resume generation</label>
         </div>
-      </section>
-      <div className="form-footer"><button className="primary" disabled={busy}><Save size={16} /> Save profile</button>{feedback && <p role="status">{feedback}</p>}</div>
+      </Card>
+      <div className="form-footer"><Button type="submit" className="primary" disabled={busy}><Save width={16} height={16} /> Save profile</Button>{feedback && <p role="status">{feedback}</p>}</div>
     </form>
   </div>;
 }
